@@ -9,25 +9,46 @@
 <div class="container page-section">
     <div class="page-header">
         <div>
-            <h1 class="page-title">Your Project Boards</h1>
-            <p class="page-subtitle">Create, organize, and track your Kanban workflows.</p>
+            <h1 class="page-title">Project Boards</h1>
+            <p class="page-subtitle">Browse public boards or log in to create and manage your own.</p>
         </div>
-        <button type="button" id="open-create-board-btn-2" class="btn btn-primary">+ Create Board</button>
+        <div class="dashboard-controls">
+            <input type="search" id="board-search-input" class="search-input" value="{{ search_query or '' }}" placeholder="Search boards...">
+            <button type="button" id="open-create-board-btn-2" class="btn btn-primary">+ Create Board</button>
+        </div>
     </div>
 
     <div id="boards-grid" class="boards-grid {% if not boards %}hidden{% endif %}">
         {% for board in boards %}
-        <article class="board-card" data-board-id="{{ board.id }}">
+        <article class="board-card" data-board-id="{{ board.id }}" style="border-top: 4px solid {{ board.theme_color or '#4f46e5' }};">
             <div class="board-card-body">
+                <div class="board-badges">
+                    <span class="badge {{ 'badge-public' if board.is_public else 'badge-private' }}">
+                        {{ 'Public' if board.is_public else 'Private' }}
+                    </span>
+                    {% if board.user_role == 'owner' %}
+                    <span class="badge badge-owner">Owner</span>
+                    {% elif board.user_role == 'member' %}
+                    <span class="badge badge-member">Member</span>
+                    {% endif %}
+                </div>
                 <a href="{{ url_for('board_view', board_id=board.id) }}" class="board-card-title">{{ board.name }}</a>
                 <p class="board-card-desc">{{ board.description or 'No description provided.' }}</p>
             </div>
             <div class="board-card-footer">
                 <span class="board-meta">{{ board.list_count }} lists · {{ board.card_count }} cards</span>
+                {% if board.user_role == 'owner' %}
                 <div class="board-card-actions">
-                    <button type="button" class="btn-icon rename-board-btn" title="Rename board" data-board-id="{{ board.id }}" data-board-name="{{ board.name }}" data-board-desc="{{ board.description }}">Edit</button>
-                    <button type="button" class="btn-icon btn-icon-danger delete-board-btn" title="Delete board" data-board-id="{{ board.id }}" data-board-name="{{ board.name }}">Delete</button>
+                    <button type="button" class="btn-icon rename-board-btn" title="Board settings"
+                        data-board-id="{{ board.id }}"
+                        data-board-name="{{ board.name }}"
+                        data-board-desc="{{ board.description }}"
+                        data-board-public="{{ 'true' if board.is_public else 'false' }}"
+                        data-board-color="{{ board.theme_color or '#4f46e5' }}">Settings</button>
+                    <button type="button" class="btn-icon btn-icon-danger delete-board-btn" title="Delete board"
+                        data-board-id="{{ board.id }}" data-board-name="{{ board.name }}">Delete</button>
                 </div>
+                {% endif %}
             </div>
         </article>
         {% endfor %}
@@ -35,13 +56,13 @@
 
     <div id="empty-boards-state" class="empty-state {% if boards %}hidden{% endif %}">
         <div class="empty-state-icon">📋</div>
-        <h2>No boards yet</h2>
-        <p>Create your first Kanban board to start organizing tasks and tracking progress.</p>
-        <button type="button" id="empty-create-board-btn" class="btn btn-primary">Create First Board</button>
+        <h2>No matching boards</h2>
+        <p>Try a different search or create a new Kanban board.</p>
+        <button type="button" id="empty-create-board-btn" class="btn btn-primary">Create Board</button>
     </div>
 </div>
 
-<!-- Create / Edit Board Modal -->
+<!-- Create / Board Settings Modal -->
 <div id="board-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="board-modal-title">
     <div class="modal-card">
         <h3 id="board-modal-title" class="modal-title">Create Board</h3>
@@ -53,13 +74,41 @@
             </div>
             <div class="form-group">
                 <label for="board-desc-input">Description (optional)</label>
-                <textarea id="board-desc-input" rows="3" maxlength="1000" placeholder="Brief overview of this project..."></textarea>
+                <textarea id="board-desc-input" rows="2" maxlength="1000" placeholder="Brief overview of this project..."></textarea>
+            </div>
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="board-visibility-select">Visibility</label>
+                    <select id="board-visibility-select">
+                        <option value="true">Public (Anyone can view)</option>
+                        <option value="false">Private (Invited only)</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label for="board-color-input">Theme Color</label>
+                    <input type="color" id="board-color-input" value="#4f46e5">
+                </div>
             </div>
             <div class="modal-actions">
                 <button type="button" id="board-modal-cancel" class="btn btn-secondary">Cancel</button>
                 <button type="submit" id="board-modal-submit" class="btn btn-primary">Save Board</button>
             </div>
         </form>
+
+        <!-- Members Section (shown when editing an existing board) -->
+        <div id="board-members-section" class="members-section hidden">
+            <hr class="modal-divider">
+            <h4>Board Members &amp; Access</h4>
+            <form id="add-member-form" class="member-add-row">
+                <input type="email" id="member-email-input" required placeholder="User email...">
+                <select id="member-role-select">
+                    <option value="viewer">Viewer</option>
+                    <option value="member">Member (Edit)</option>
+                </select>
+                <button type="submit" class="btn btn-primary btn-sm">Add</button>
+            </form>
+            <ul id="board-members-list" class="members-list"></ul>
+        </div>
     </div>
 </div>
 {% endblock %}

@@ -8,14 +8,24 @@
 
 {% block nav_actions %}
 <button type="button" id="ai-summary-btn" class="btn btn-accent btn-sm">AI Summary</button>
+{% if user_role in ('owner', 'member') %}
 <button type="button" id="add-list-nav-btn" class="btn btn-primary btn-sm">+ Add List</button>
+{% endif %}
 {% endblock %}
 
 {% block content %}
-<div class="board-header">
+<div class="board-header" style="border-top: 3px solid {{ board.theme_color or '#4f46e5' }};">
     <div class="container board-header-inner">
         <div class="board-title-group">
-            <h1 id="board-title" class="board-title">{{ board.name }}</h1>
+            <div class="board-title-row">
+                <h1 id="board-title" class="board-title">{{ board.name }}</h1>
+                <span class="badge {{ 'badge-public' if board.is_public else 'badge-private' }}">
+                    {{ 'Public' if board.is_public else 'Private' }}
+                </span>
+                {% if user_role == 'viewer' %}
+                <span class="badge badge-viewer">Read-only</span>
+                {% endif %}
+            </div>
             {% if board.description %}
             <p class="board-subtitle">{{ board.description }}</p>
             {% endif %}
@@ -27,19 +37,40 @@
 </div>
 
 <div class="board-canvas-wrapper">
-    <div id="board-lists" class="board-lists" data-board-id="{{ board.id }}">
+    <div id="board-lists" class="board-lists" data-board-id="{{ board.id }}" data-can-edit="{{ 'true' if user_role in ('owner', 'member') else 'false' }}">
         {% for lst in board.lists %}
         <section class="kanban-list" data-list-id="{{ lst.id }}">
             <div class="list-header">
                 <h2 class="list-title">{{ lst.title }}</h2>
+                {% if user_role in ('owner', 'member') %}
                 <div class="list-actions">
                     <button type="button" class="btn-icon rename-list-btn" title="Rename list">Edit</button>
                     <button type="button" class="btn-icon btn-icon-danger delete-list-btn" title="Delete list">Del</button>
                 </div>
+                {% endif %}
             </div>
             <div class="cards-container" data-list-id="{{ lst.id }}">
                 {% for card in lst.cards %}
-                <article class="kanban-card" data-card-id="{{ card.id }}" data-title="{{ card.title }}" data-description="{{ card.description }}">
+                <article class="kanban-card"
+                    data-card-id="{{ card.id }}"
+                    data-title="{{ card.title }}"
+                    data-description="{{ card.description }}"
+                    data-color="{{ card.color or '#ffffff' }}"
+                    data-label="{{ card.label or '' }}"
+                    data-due-date="{{ card.due_date or '' }}"
+                    data-image="{{ card.image_data or '' }}"
+                    style="background-color: {{ card.color or '#ffffff' }};">
+                    {% if card.image_data %}
+                    <img src="{{ card.image_data }}" alt="Card attachment" class="card-thumb">
+                    {% endif %}
+                    <div class="card-badges">
+                        {% if card.label %}
+                        <span class="card-label-badge">{{ card.label }}</span>
+                        {% endif %}
+                        {% if card.due_date %}
+                        <span class="card-due-badge">{{ card.due_date }}</span>
+                        {% endif %}
+                    </div>
                     <div class="card-title">{{ card.title }}</div>
                     {% if card.description %}
                     <p class="card-desc-preview">{{ card.description }}</p>
@@ -47,13 +78,17 @@
                 </article>
                 {% endfor %}
             </div>
+            {% if user_role in ('owner', 'member') %}
             <button type="button" class="btn-add-card">+ Add a card</button>
+            {% endif %}
         </section>
         {% endfor %}
 
+        {% if user_role in ('owner', 'member') %}
         <div class="add-list-column">
             <button type="button" id="add-list-inline-btn" class="btn-add-list">+ Add another list</button>
         </div>
+        {% endif %}
     </div>
 </div>
 
@@ -75,26 +110,70 @@
     </div>
 </div>
 
-<!-- Card Modal -->
+<!-- Card Modal (with Image Paste/Upload & Card Settings) -->
 <div id="card-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="card-modal-title">
     <div class="modal-card">
-        <h3 id="card-modal-title" class="modal-title">Card Details</h3>
+        <div class="card-modal-header">
+            <h3 id="card-modal-title" class="modal-title">Card Details</h3>
+            <button type="button" id="card-settings-toggle" class="btn-icon card-settings-btn" title="Card settings">⚙ Settings</button>
+        </div>
         <form id="card-form">
             <input type="hidden" id="card-form-id">
             <input type="hidden" id="card-form-list-id">
+            <input type="hidden" id="card-color-input" value="#ffffff">
+
+            <!-- Collapsible Card Settings Panel -->
+            <div id="card-settings-panel" class="card-settings-panel hidden">
+                <div class="form-group">
+                    <label>Card Color</label>
+                    <div class="color-swatches" id="card-color-swatches">
+                        <button type="button" class="color-swatch" data-color="#ffffff" style="background:#ffffff;" title="Default"></button>
+                        <button type="button" class="color-swatch" data-color="#fef3c7" style="background:#fef3c7;" title="Amber"></button>
+                        <button type="button" class="color-swatch" data-color="#dcfce7" style="background:#dcfce7;" title="Green"></button>
+                        <button type="button" class="color-swatch" data-color="#dbeafe" style="background:#dbeafe;" title="Blue"></button>
+                        <button type="button" class="color-swatch" data-color="#fce7f3" style="background:#fce7f3;" title="Pink"></button>
+                        <button type="button" class="color-swatch" data-color="#ede9fe" style="background:#ede9fe;" title="Purple"></button>
+                    </div>
+                </div>
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="card-label-input">Label</label>
+                        <input type="text" id="card-label-input" maxlength="40" placeholder="e.g., Bug, Urgent">
+                    </div>
+                    <div class="form-group">
+                        <label for="card-due-input">Due Date</label>
+                        <input type="date" id="card-due-input">
+                    </div>
+                </div>
+            </div>
+
             <div class="form-group">
                 <label for="card-title-input">Title</label>
                 <input type="text" id="card-title-input" maxlength="200" required placeholder="What needs to be done?">
             </div>
             <div class="form-group">
                 <label for="card-desc-input">Description</label>
-                <textarea id="card-desc-input" rows="4" maxlength="4000" placeholder="Add details, acceptance criteria, or notes..."></textarea>
+                <textarea id="card-desc-input" rows="3" maxlength="4000" placeholder="Add details, acceptance criteria, or notes..."></textarea>
             </div>
+
+            <!-- Image Paste / Upload -->
+            <div class="form-group">
+                <label>Attachment (Paste image with Ctrl+V or upload)</label>
+                <div class="image-upload-row">
+                    <input type="file" id="card-image-file" accept="image/*" class="hidden">
+                    <button type="button" id="card-image-upload-btn" class="btn btn-secondary btn-sm">Upload Image</button>
+                    <button type="button" id="card-image-remove-btn" class="btn btn-secondary btn-sm hidden">Remove Image</button>
+                </div>
+                <div id="card-image-preview-wrap" class="card-image-preview-wrap hidden">
+                    <img id="card-image-preview" src="" alt="Preview" class="card-image-preview">
+                </div>
+            </div>
+
             <div class="modal-actions modal-actions-split">
                 <button type="button" id="card-delete-btn" class="btn btn-danger hidden">Delete Card</button>
                 <div class="modal-actions-right">
                     <button type="button" id="card-modal-cancel" class="btn btn-secondary">Cancel</button>
-                    <button type="submit" class="btn btn-primary">Save Card</button>
+                    <button type="submit" id="card-save-btn" class="btn btn-primary">Save Card</button>
                 </div>
             </div>
         </form>

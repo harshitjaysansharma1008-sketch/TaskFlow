@@ -1,6 +1,7 @@
 document.addEventListener('DOMContentLoaded', () => {
     const boardListsEl = document.getElementById('board-lists');
     const boardId = boardListsEl.dataset.boardId;
+    const canEdit = boardListsEl.dataset.canEdit === 'true';
 
     // List Modal
     const listModal = document.getElementById('list-modal');
@@ -18,6 +19,20 @@ document.addEventListener('DOMContentLoaded', () => {
     const cardTitleInput = document.getElementById('card-title-input');
     const cardDescInput = document.getElementById('card-desc-input');
     const cardDeleteBtn = document.getElementById('card-delete-btn');
+    const cardSaveBtn = document.getElementById('card-save-btn');
+
+    // Card Settings & Image
+    const cardSettingsToggle = document.getElementById('card-settings-toggle');
+    const cardSettingsPanel = document.getElementById('card-settings-panel');
+    const cardColorInput = document.getElementById('card-color-input');
+    const cardLabelInput = document.getElementById('card-label-input');
+    const cardDueInput = document.getElementById('card-due-input');
+    const cardImageFile = document.getElementById('card-image-file');
+    const cardImageUploadBtn = document.getElementById('card-image-upload-btn');
+    const cardImageRemoveBtn = document.getElementById('card-image-remove-btn');
+    const cardImagePreviewWrap = document.getElementById('card-image-preview-wrap');
+    const cardImagePreview = document.getElementById('card-image-preview');
+    let currentImageData = '';
 
     // AI Modal
     const aiModal = document.getElementById('ai-modal');
@@ -26,6 +41,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const aiSourceBadge = document.getElementById('ai-source-badge');
 
     const initCardSortable = (container) => {
+        if (!canEdit) return;
         new Sortable(container, {
             group: 'kanban-cards',
             animation: 150,
@@ -35,7 +51,6 @@ document.addEventListener('DOMContentLoaded', () => {
                 const cardId = cardEl.dataset.cardId;
                 const destListId = evt.to.dataset.listId;
                 const newIndex = evt.newIndex;
-
                 if (evt.from === evt.to && evt.oldIndex === evt.newIndex) return;
 
                 try {
@@ -44,7 +59,6 @@ document.addEventListener('DOMContentLoaded', () => {
                         body: JSON.stringify({ dest_list_id: destListId, position: newIndex })
                     });
                 } catch (err) {
-                    // Revert DOM on failure
                     const refNode = evt.from.children[evt.oldIndex] || null;
                     evt.from.insertBefore(cardEl, refNode);
                     TaskFlow.toast(err.message || 'Failed to move card. Reverted.', 'error');
@@ -55,26 +69,28 @@ document.addEventListener('DOMContentLoaded', () => {
 
     document.querySelectorAll('.cards-container').forEach(initCardSortable);
 
-    new Sortable(boardListsEl, {
-        animation: 150,
-        handle: '.list-header',
-        draggable: '.kanban-list',
-        ghostClass: 'sortable-ghost',
-        onEnd: async (evt) => {
-            if (evt.oldIndex === evt.newIndex) return;
-            const listId = evt.item.dataset.listId;
-            try {
-                await TaskFlow.apiFetch(`/api/lists/${listId}/reorder`, {
-                    method: 'POST',
-                    body: JSON.stringify({ position: evt.newIndex })
-                });
-            } catch (err) {
-                const refNode = boardListsEl.children[evt.oldIndex] || null;
-                boardListsEl.insertBefore(evt.item, refNode);
-                TaskFlow.toast(err.message || 'Failed to reorder list.', 'error');
+    if (canEdit) {
+        new Sortable(boardListsEl, {
+            animation: 150,
+            handle: '.list-header',
+            draggable: '.kanban-list',
+            ghostClass: 'sortable-ghost',
+            onEnd: async (evt) => {
+                if (evt.oldIndex === evt.newIndex) return;
+                const listId = evt.item.dataset.listId;
+                try {
+                    await TaskFlow.apiFetch(`/api/lists/${listId}/reorder`, {
+                        method: 'POST',
+                        body: JSON.stringify({ position: evt.newIndex })
+                    });
+                } catch (err) {
+                    const refNode = boardListsEl.children[evt.oldIndex] || null;
+                    boardListsEl.insertBefore(evt.item, refNode);
+                    TaskFlow.toast(err.message || 'Failed to reorder list.', 'error');
+                }
             }
-        }
-    });
+        });
+    }
 
     // List Modal Actions
     const openListModal = (id = '', title = '') => {
@@ -98,7 +114,6 @@ document.addEventListener('DOMContentLoaded', () => {
         const section = document.createElement('section');
         section.className = 'kanban-list';
         section.dataset.listId = lst.id;
-
         section.innerHTML = `
             <div class="list-header">
                 <h2 class="list-title"></h2>
@@ -145,22 +160,98 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
 
+    // Card Settings & Image Helpers
+    const setCardColor = (color) => {
+        cardColorInput.value = color || '#ffffff';
+        document.querySelectorAll('#card-color-swatches .color-swatch').forEach((sw) => {
+            sw.classList.toggle('active', sw.dataset.color === cardColorInput.value);
+        });
+    };
+
+    const setCardImage = (dataUrl) => {
+        currentImageData = dataUrl || '';
+        if (currentImageData) {
+            cardImagePreview.src = currentImageData;
+            cardImagePreviewWrap.classList.remove('hidden');
+            if (canEdit) cardImageRemoveBtn.classList.remove('hidden');
+        } else {
+            cardImagePreview.src = '';
+            cardImagePreviewWrap.classList.add('hidden');
+            cardImageRemoveBtn.classList.add('hidden');
+        }
+    };
+
+    const readImageFile = (file) => {
+        if (!file || !file.type.startsWith('image/')) return;
+        if (file.size > 1_400_000) {
+            TaskFlow.toast('Image is too large (max 1.4MB).', 'error');
+            return;
+        }
+        const reader = new FileReader();
+        reader.onload = () => setCardImage(reader.result);
+        reader.readAsDataURL(file);
+    };
+
+    cardSettingsToggle.addEventListener('click', () => {
+        cardSettingsPanel.classList.toggle('hidden');
+    });
+
+    document.querySelectorAll('#card-color-swatches .color-swatch').forEach((sw) => {
+        sw.addEventListener('click', () => setCardColor(sw.dataset.color));
+    });
+
+    cardImageUploadBtn.addEventListener('click', () => cardImageFile.click());
+    cardImageFile.addEventListener('change', (e) => {
+        if (e.target.files[0]) readImageFile(e.target.files[0]);
+    });
+    cardImageRemoveBtn.addEventListener('click', () => setCardImage(''));
+
+    // Clipboard paste inside Card Modal
+    cardModal.addEventListener('paste', (e) => {
+        if (!canEdit) return;
+        const items = e.clipboardData?.items || [];
+        for (const item of items) {
+            if (item.type.startsWith('image/')) {
+                e.preventDefault();
+                readImageFile(item.getAsFile());
+                TaskFlow.toast('Image pasted from clipboard');
+                break;
+            }
+        }
+    });
+
     // Card Modal Actions
     const openCardModal = (listId, card = null) => {
         cardListIdInput.value = listId;
+        cardSettingsPanel.classList.add('hidden');
         if (card) {
             cardIdInput.value = card.id;
             cardTitleInput.value = card.title;
             cardDescInput.value = card.description || '';
-            cardModalTitle.textContent = 'Edit Card';
-            cardDeleteBtn.classList.remove('hidden');
+            cardLabelInput.value = card.label || '';
+            cardDueInput.value = card.dueDate || '';
+            setCardColor(card.color || '#ffffff');
+            setCardImage(card.image || '');
+            cardModalTitle.textContent = canEdit ? 'Edit Card' : 'Card Details';
+            cardDeleteBtn.classList.toggle('hidden', !canEdit);
         } else {
             cardIdInput.value = '';
             cardTitleInput.value = '';
             cardDescInput.value = '';
+            cardLabelInput.value = '';
+            cardDueInput.value = '';
+            setCardColor('#ffffff');
+            setCardImage('');
             cardModalTitle.textContent = 'Add Card';
             cardDeleteBtn.classList.add('hidden');
         }
+
+        cardTitleInput.readOnly = !canEdit;
+        cardDescInput.readOnly = !canEdit;
+        cardSaveBtn.classList.toggle('hidden', !canEdit);
+        cardSettingsToggle.classList.toggle('hidden', !canEdit);
+        cardImageUploadBtn.classList.toggle('hidden', !canEdit);
+
         cardModal.classList.remove('hidden');
         cardTitleInput.focus();
     };
@@ -172,11 +263,44 @@ document.addEventListener('DOMContentLoaded', () => {
     const renderCardContent = (cardEl, card) => {
         cardEl.dataset.title = card.title;
         cardEl.dataset.description = card.description || '';
+        cardEl.dataset.color = card.color || '#ffffff';
+        cardEl.dataset.label = card.label || '';
+        cardEl.dataset.dueDate = card.due_date || '';
+        cardEl.dataset.image = card.image_data || '';
+        cardEl.style.backgroundColor = card.color || '#ffffff';
         cardEl.innerHTML = '';
+
+        if (card.image_data) {
+            const img = document.createElement('img');
+            img.src = card.image_data;
+            img.alt = 'Card attachment';
+            img.className = 'card-thumb';
+            cardEl.appendChild(img);
+        }
+
+        if (card.label || card.due_date) {
+            const badges = document.createElement('div');
+            badges.className = 'card-badges';
+            if (card.label) {
+                const span = document.createElement('span');
+                span.className = 'card-label-badge';
+                span.textContent = card.label;
+                badges.appendChild(span);
+            }
+            if (card.due_date) {
+                const span = document.createElement('span');
+                span.className = 'card-due-badge';
+                span.textContent = card.due_date;
+                badges.appendChild(span);
+            }
+            cardEl.appendChild(badges);
+        }
+
         const titleDiv = document.createElement('div');
         titleDiv.className = 'card-title';
         titleDiv.textContent = card.title;
         cardEl.appendChild(titleDiv);
+
         if (card.description) {
             const p = document.createElement('p');
             p.className = 'card-desc-preview';
@@ -187,17 +311,23 @@ document.addEventListener('DOMContentLoaded', () => {
 
     cardForm.addEventListener('submit', async (e) => {
         e.preventDefault();
+        if (!canEdit) return;
         const cardId = cardIdInput.value.trim();
         const listId = cardListIdInput.value.trim();
         const title = cardTitleInput.value.trim();
         const description = cardDescInput.value.trim();
+        const color = cardColorInput.value;
+        const label = cardLabelInput.value.trim();
+        const due_date = cardDueInput.value;
         if (!title) return;
+
+        const payload = { title, description, color, label, due_date, image_data: currentImageData };
 
         try {
             if (cardId) {
                 const res = await TaskFlow.apiFetch(`/api/cards/${cardId}`, {
                     method: 'PATCH',
-                    body: JSON.stringify({ title, description })
+                    body: JSON.stringify(payload)
                 });
                 const cardEl = boardListsEl.querySelector(`.kanban-card[data-card-id="${cardId}"]`);
                 if (cardEl) renderCardContent(cardEl, res.card);
@@ -205,7 +335,7 @@ document.addEventListener('DOMContentLoaded', () => {
             } else {
                 const res = await TaskFlow.apiFetch(`/api/lists/${listId}/cards`, {
                     method: 'POST',
-                    body: JSON.stringify({ title, description })
+                    body: JSON.stringify(payload)
                 });
                 const container = boardListsEl.querySelector(`.cards-container[data-list-id="${listId}"]`);
                 if (container) {
@@ -225,7 +355,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     cardDeleteBtn.addEventListener('click', async () => {
         const cardId = cardIdInput.value.trim();
-        if (!cardId) return;
+        if (!cardId || !canEdit) return;
         const ok = await TaskFlow.confirm('Delete Card', 'Are you sure you want to delete this card?');
         if (!ok) return;
 
@@ -246,12 +376,12 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!listEl) return;
         const listId = listEl.dataset.listId;
 
-        if (e.target.closest('.rename-list-btn')) {
+        if (canEdit && e.target.closest('.rename-list-btn')) {
             openListModal(listId, listEl.querySelector('.list-title').textContent);
             return;
         }
 
-        if (e.target.closest('.delete-list-btn')) {
+        if (canEdit && e.target.closest('.delete-list-btn')) {
             const title = listEl.querySelector('.list-title').textContent;
             const ok = await TaskFlow.confirm('Delete List', `Delete "${title}" and all its cards?`);
             if (!ok) return;
@@ -265,7 +395,7 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
         }
 
-        if (e.target.closest('.btn-add-card')) {
+        if (canEdit && e.target.closest('.btn-add-card')) {
             openCardModal(listId);
             return;
         }
@@ -275,7 +405,11 @@ document.addEventListener('DOMContentLoaded', () => {
             openCardModal(listId, {
                 id: cardEl.dataset.cardId,
                 title: cardEl.dataset.title,
-                description: cardEl.dataset.description
+                description: cardEl.dataset.description,
+                color: cardEl.dataset.color,
+                label: cardEl.dataset.label,
+                dueDate: cardEl.dataset.dueDate,
+                image: cardEl.dataset.image
             });
         }
     });

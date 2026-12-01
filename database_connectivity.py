@@ -58,36 +58,144 @@ def health_check(database_url: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Boards
+# Users
 # ---------------------------------------------------------------------------
 
-def get_all_boards(database_url: str) -> List[Dict[str, Any]]:
-    """Return all boards ordered by most recently updated, with list/card counts."""
+def create_user(database_url: str, email: str, name: str, password_hash: str) -> Dict[str, Any]:
+    """Create a new user account."""
     query = """
-        SELECT
-            b.id,
-            b.name,
-            b.description,
-            b.created_at,
-            b.updated_at,
-            COUNT(DISTINCT l.id) AS list_count,
-            COUNT(c.id) AS card_count
-        FROM boards b
-        LEFT JOIN lists l ON l.board_id = b.id
-        LEFT JOIN cards c ON c.list_id = l.id
-        GROUP BY b.id
-        ORDER BY b.updated_at DESC, b.created_at DESC;
+        INSERT INTO users (email, name, password_hash)
+        VALUES (%s, %s, %s)
+        RETURNING id, email, name, created_at;
     """
     with get_db_connection(database_url) as conn:
         with conn.cursor() as cur:
-            cur.execute(query)
+            cur.execute(query, (email.lower(), name, password_hash))
+            return cur.fetchone()
+
+
+def get_user_by_email(database_url: str, email: str) -> Optional[Dict[str, Any]]:
+    """Fetch a user by email (including password_hash for verification)."""
+    query = "SELECT id, email, name, password_hash, created_at FROM users WHERE email = %s;"
+    with get_db_connection(database_url) as conn:
+        with conn.cursor() as cur:
+            cur.execute(query, (email.lower(),))
+            return cur.fetchone()
+
+
+def get_user_by_id(database_url: str, user_id: uuid.UUID) -> Optional[Dict[str, Any]]:
+    """Fetch a user by UUID (without password_hash)."""
+    query = "SELECT id, email, name, created_at FROM users WHERE id = %s;"
+    with get_db_connection(database_url) as conn:
+        with conn.cursor() as cur:
+            cur.execute(query, (user_id,))
+            return cur.fetchone()
+
+
+# ---------------------------------------------------------------------------
+# Boards & Permissions
+# ---------------------------------------------------------------------------
+
+def get_visible_boards(
+    database_url: str,
+    user_id: Optional[uuid.UUID] = None,
+    search_query: str = "",
+) -> List[Dict[str, Any]]:
+    """Return public boards plus any private boards the user owns or is a member of."""
+    like_pattern = f"%{search_query.strip()}%"
+    if user_id is not None:
+        query = """
+            SELECT
+                b.id,
+                b.name,
+                b.description,
+                b.owner_id,
+                b.is_public,
+                b.theme_color,
+                b.created_at,
+                b.updated_at,
+                COUNT(DISTINCT l.id) AS list_count,
+                COUNT(DISTINCT c.id) AS card_count,
+                CASE
+                    WHEN b.owner_id = %s THEN 'owner'
+                    WHEN bm.role IS NOT NULL THEN bm.role
+                    WHEN b.is_public THEN 'viewer'
+                    ELSE NULL
+                END AS user_role
+            FROM boards b
+            LEFT JOIN lists l ON l.board_id = b.id
+            LEFT JOIN cards c ON c.list_id = l.id
+            LEFT JOIN board_members bm ON bm.board_id = b.id AND bm.user_id = %s
+            WHERE (b.is_public = TRUE OR b.owner_id = %s OR bm.user_id IS NOT NULL)
+              AND (%s = '%%' OR b.name ILIKE %s OR b.description ILIKE %s)
+            GROUP BY b.id, bm.role
+            ORDER BY b.updated_at DESC, b.created_at DESC;
+        """
+        params = (user_id, user_id, user_id, like_pattern, like_pattern, like_pattern)
+    else:
+        query = """
+            SELECT
+                b.id,
+                b.name,
+                b.description,
+                b.owner_id,
+                b.is_public,
+                b.theme_color,
+                b.created_at,
+                b.updated_at,
+                COUNT(DISTINCT l.id) AS list_count,
+                COUNT(DISTINCT c.id) AS card_count,
+                'viewer' AS user_role
+            FROM boards b
+            LEFT JOIN lists l ON l.board_id = b.id
+            LEFT JOIN cards c ON c.list_id = l.id
+            WHERE b.is_public = TRUE
+              AND (%s = '%%' OR b.name ILIKE %s OR b.description ILIKE %s)
+            GROUP BY b.id
+            ORDER BY b.updated_at DESC, b.created_at DESC;
+        """
+        params = (like_pattern, like_pattern, like_pattern)
+
+    with get_db_connection(database_url) as conn:
+        with conn.cursor() as cur:
+            cur.execute(query, params)
             return list(cur.fetchall())
+
+
+def get_board_access(
+    database_url: str,
+    board_id: uuid.UUID,
+    user_id: Optional[uuid.UUID] = None,
+) -> Optional[str]:
+    """Return 'owner', 'member', 'viewer', or None if board is missing or inaccessible."""
+    with get_db_connection(database_url) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, owner_id, is_public FROM boards WHERE id = %s;",
+                (board_id,),
+            )
+            board = cur.fetchone()
+            if not board:
+                return None
+            if user_id and board["owner_id"] == user_id:
+                return "owner"
+            if user_id:
+                cur.execute(
+                    "SELECT role FROM board_members WHERE board_id = %s AND user_id = %s;",
+                    (board_id, user_id),
+                )
+                member = cur.fetchone()
+                if member:
+                    return member["role"]
+            if board["is_public"]:
+                return "viewer"
+            return None
 
 
 def get_board_by_id(database_url: str, board_id: uuid.UUID) -> Optional[Dict[str, Any]]:
     """Return a single board by UUID, or None if not found."""
     query = """
-        SELECT id, name, description, created_at, updated_at
+        SELECT id, name, description, owner_id, is_public, theme_color, created_at, updated_at
         FROM boards
         WHERE id = %s;
     """
@@ -110,7 +218,9 @@ def get_board_with_lists_and_cards(database_url: str, board_id: uuid.UUID) -> Op
         ORDER BY position ASC, created_at ASC;
     """
     cards_query = """
-        SELECT c.id, c.list_id, c.title, c.description, c.position, c.created_at, c.updated_at
+        SELECT c.id, c.list_id, c.title, c.description, c.position,
+               c.color, c.label, c.due_date, c.image_data,
+               c.created_at, c.updated_at
         FROM cards c
         INNER JOIN lists l ON l.id = c.list_id
         WHERE l.board_id = %s
@@ -134,16 +244,23 @@ def get_board_with_lists_and_cards(database_url: str, board_id: uuid.UUID) -> Op
     return board
 
 
-def create_board(database_url: str, name: str, description: str = "") -> Dict[str, Any]:
+def create_board(
+    database_url: str,
+    name: str,
+    description: str = "",
+    owner_id: Optional[uuid.UUID] = None,
+    is_public: bool = True,
+    theme_color: str = "#4f46e5",
+) -> Dict[str, Any]:
     """Create a new board and return it."""
     query = """
-        INSERT INTO boards (name, description)
-        VALUES (%s, %s)
-        RETURNING id, name, description, created_at, updated_at;
+        INSERT INTO boards (name, description, owner_id, is_public, theme_color)
+        VALUES (%s, %s, %s, %s, %s)
+        RETURNING id, name, description, owner_id, is_public, theme_color, created_at, updated_at;
     """
     with get_db_connection(database_url) as conn:
         with conn.cursor() as cur:
-            cur.execute(query, (name, description))
+            cur.execute(query, (name, description, owner_id, is_public, theme_color))
             return cur.fetchone()
 
 
@@ -152,28 +269,32 @@ def update_board(
     board_id: uuid.UUID,
     name: str,
     description: Optional[str] = None,
+    is_public: Optional[bool] = None,
+    theme_color: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Rename or update a board. Returns updated board or None."""
-    if description is None:
-        query = """
-            UPDATE boards
-            SET name = %s, updated_at = NOW()
-            WHERE id = %s
-            RETURNING id, name, description, created_at, updated_at;
-        """
-        params = (name, board_id)
-    else:
-        query = """
-            UPDATE boards
-            SET name = %s, description = %s, updated_at = NOW()
-            WHERE id = %s
-            RETURNING id, name, description, created_at, updated_at;
-        """
-        params = (name, description, board_id)
+    """Update a board's name, description, visibility, or theme color."""
+    fields = ["name = %s", "updated_at = NOW()"]
+    params: List[Any] = [name]
+    if description is not None:
+        fields.append("description = %s")
+        params.append(description)
+    if is_public is not None:
+        fields.append("is_public = %s")
+        params.append(is_public)
+    if theme_color is not None:
+        fields.append("theme_color = %s")
+        params.append(theme_color)
 
+    params.append(board_id)
+    query = f"""
+        UPDATE boards
+        SET {', '.join(fields)}
+        WHERE id = %s
+        RETURNING id, name, description, owner_id, is_public, theme_color, created_at, updated_at;
+    """
     with get_db_connection(database_url) as conn:
         with conn.cursor() as cur:
-            cur.execute(query, params)
+            cur.execute(query, tuple(params))
             return cur.fetchone()
 
 
@@ -186,9 +307,90 @@ def delete_board(database_url: str, board_id: uuid.UUID) -> bool:
             return cur.fetchone() is not None
 
 
+def get_board_members(database_url: str, board_id: uuid.UUID) -> List[Dict[str, Any]]:
+    """List all members (viewers/editors) of a board."""
+    query = """
+        SELECT u.id AS user_id, u.email, u.name, bm.role, bm.created_at
+        FROM board_members bm
+        INNER JOIN users u ON u.id = bm.user_id
+        WHERE bm.board_id = %s
+        ORDER BY bm.created_at ASC;
+    """
+    with get_db_connection(database_url) as conn:
+        with conn.cursor() as cur:
+            cur.execute(query, (board_id,))
+            return list(cur.fetchall())
+
+
+def add_board_member_by_email(
+    database_url: str,
+    board_id: uuid.UUID,
+    email: str,
+    role: str,
+) -> Optional[Dict[str, Any]]:
+    """Add or update a board member by their registered email. Returns None if user not found."""
+    with get_db_connection(database_url) as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT id, email, name FROM users WHERE email = %s;", (email.lower(),))
+            user = cur.fetchone()
+            if not user:
+                return None
+            cur.execute(
+                """
+                INSERT INTO board_members (board_id, user_id, role)
+                VALUES (%s, %s, %s)
+                ON CONFLICT (board_id, user_id)
+                DO UPDATE SET role = EXCLUDED.role
+                RETURNING role;
+                """,
+                (board_id, user["id"], role),
+            )
+            return {
+                "user_id": user["id"],
+                "email": user["email"],
+                "name": user["name"],
+                "role": role,
+            }
+
+
+def remove_board_member(database_url: str, board_id: uuid.UUID, user_id: uuid.UUID) -> bool:
+    """Remove a member from a board."""
+    query = "DELETE FROM board_members WHERE board_id = %s AND user_id = %s RETURNING id;"
+    with get_db_connection(database_url) as conn:
+        with conn.cursor() as cur:
+            cur.execute(query, (board_id, user_id))
+            return cur.fetchone() is not None
+
+
 # ---------------------------------------------------------------------------
 # Lists
 # ---------------------------------------------------------------------------
+
+def get_list_board_id(database_url: str, list_id: uuid.UUID) -> Optional[uuid.UUID]:
+    """Return the board_id for a given list_id."""
+    with get_db_connection(database_url) as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT board_id FROM lists WHERE id = %s;", (list_id,))
+            row = cur.fetchone()
+            return row["board_id"] if row else None
+
+
+def get_card_board_id(database_url: str, card_id: uuid.UUID) -> Optional[uuid.UUID]:
+    """Return the board_id for a given card_id."""
+    with get_db_connection(database_url) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT l.board_id
+                FROM cards c
+                INNER JOIN lists l ON l.id = c.list_id
+                WHERE c.id = %s;
+                """,
+                (card_id,),
+            )
+            row = cur.fetchone()
+            return row["board_id"] if row else None
+
 
 def create_list(database_url: str, board_id: uuid.UUID, title: str) -> Optional[Dict[str, Any]]:
     """Create a new list at the end of a board. Returns None if board does not exist."""
@@ -298,11 +500,7 @@ def reorder_list(database_url: str, list_id: uuid.UUID, new_position: int) -> Op
                     )
 
                 cur.execute(
-                    """
-                    UPDATE lists
-                    SET position = %s, updated_at = NOW()
-                    WHERE id = %s;
-                    """,
+                    "UPDATE lists SET position = %s, updated_at = NOW() WHERE id = %s;",
                     (target_pos, list_id),
                 )
                 cur.execute("UPDATE boards SET updated_at = NOW() WHERE id = %s;", (board_id,))
@@ -323,6 +521,10 @@ def create_card(
     list_id: uuid.UUID,
     title: str,
     description: str = "",
+    color: str = "#ffffff",
+    label: str = "",
+    due_date: str = "",
+    image_data: str = "",
 ) -> Optional[Dict[str, Any]]:
     """Create a new card at the end of a list. Returns None if list does not exist."""
     with get_db_connection(database_url) as conn:
@@ -340,11 +542,11 @@ def create_card(
 
             cur.execute(
                 """
-                INSERT INTO cards (list_id, title, description, position)
-                VALUES (%s, %s, %s, %s)
-                RETURNING id, list_id, title, description, position, created_at, updated_at;
+                INSERT INTO cards (list_id, title, description, position, color, label, due_date, image_data)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING id, list_id, title, description, position, color, label, due_date, image_data, created_at, updated_at;
                 """,
-                (list_id, title, description, next_pos),
+                (list_id, title, description, next_pos, color, label, due_date, image_data),
             )
             created = cur.fetchone()
             cur.execute("UPDATE boards SET updated_at = NOW() WHERE id = %s;", (lst["board_id"],))
@@ -356,17 +558,35 @@ def update_card(
     card_id: uuid.UUID,
     title: str,
     description: str,
+    color: str = "#ffffff",
+    label: str = "",
+    due_date: str = "",
+    image_data: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Update a card's title and description."""
-    query = """
+    """Update a card's title, description, and optional settings/image."""
+    fields = [
+        "title = %s",
+        "description = %s",
+        "color = %s",
+        "label = %s",
+        "due_date = %s",
+        "updated_at = NOW()",
+    ]
+    params: List[Any] = [title, description, color, label, due_date]
+    if image_data is not None:
+        fields.append("image_data = %s")
+        params.append(image_data)
+    params.append(card_id)
+
+    query = f"""
         UPDATE cards
-        SET title = %s, description = %s, updated_at = NOW()
+        SET {', '.join(fields)}
         WHERE id = %s
-        RETURNING id, list_id, title, description, position, created_at, updated_at;
+        RETURNING id, list_id, title, description, position, color, label, due_date, image_data, created_at, updated_at;
     """
     with get_db_connection(database_url) as conn:
         with conn.cursor() as cur:
-            cur.execute(query, (title, description, card_id))
+            cur.execute(query, tuple(params))
             updated = cur.fetchone()
             if updated:
                 cur.execute(
@@ -479,7 +699,6 @@ def move_card(
                         (target_pos, card_id),
                     )
             else:
-                # Remove from source list
                 cur.execute(
                     """
                     UPDATE cards
@@ -489,12 +708,10 @@ def move_card(
                     (src_list_id, old_pos),
                 )
 
-                # Clamp target position in destination list
                 cur.execute("SELECT COUNT(*) AS cnt FROM cards WHERE list_id = %s;", (dest_list_id,))
                 dest_count = cur.fetchone()["cnt"]
                 target_pos = max(0, min(new_position, dest_count))
 
-                # Make room in destination list
                 cur.execute(
                     """
                     UPDATE cards
@@ -504,7 +721,6 @@ def move_card(
                     (dest_list_id, target_pos),
                 )
 
-                # Move card
                 cur.execute(
                     """
                     UPDATE cards
@@ -516,7 +732,10 @@ def move_card(
 
             cur.execute("UPDATE boards SET updated_at = NOW() WHERE id = %s;", (card["board_id"],))
             cur.execute(
-                "SELECT id, list_id, title, description, position, created_at, updated_at FROM cards WHERE id = %s;",
+                """
+                SELECT id, list_id, title, description, position, color, label, due_date, image_data, created_at, updated_at
+                FROM cards WHERE id = %s;
+                """,
                 (card_id,),
             )
             return cur.fetchone()

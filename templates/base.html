@@ -11,7 +11,7 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
     {% block head_extra %}{% endblock %}
 </head>
-<body class="{% block body_class %}{% endblock %}">
+<body class="{% block body_class %}{% endblock %}" data-logged-in="{{ 'true' if current_user else 'false' }}">
     <header class="navbar">
         <div class="container navbar-inner">
             <a href="{{ url_for('index') }}" class="brand">
@@ -21,6 +21,12 @@
             <nav class="nav-links">
                 <a href="{{ url_for('dashboard') }}" class="nav-link">Dashboard</a>
                 {% block nav_actions %}{% endblock %}
+                {% if current_user %}
+                <span class="nav-user" title="{{ current_user.email }}">{{ current_user.name }}</span>
+                <button type="button" id="logout-btn" class="btn btn-secondary btn-sm">Log out</button>
+                {% else %}
+                <button type="button" id="open-auth-btn" class="btn btn-secondary btn-sm">Log in / Sign up</button>
+                {% endif %}
             </nav>
         </div>
     </header>
@@ -44,8 +50,40 @@
         </div>
     </div>
 
+    <!-- Auth Modal (Login / Sign Up) -->
+    <div id="auth-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
+        <div class="modal-card modal-sm">
+            <div class="auth-tabs">
+                <button type="button" id="auth-tab-login" class="auth-tab active">Log in</button>
+                <button type="button" id="auth-tab-signup" class="auth-tab">Sign up</button>
+            </div>
+            <h3 id="auth-modal-title" class="modal-title">Welcome back</h3>
+            <form id="auth-form">
+                <div id="auth-name-group" class="form-group hidden">
+                    <label for="auth-name-input">Name</label>
+                    <input type="text" id="auth-name-input" maxlength="120" placeholder="Your name">
+                </div>
+                <div class="form-group">
+                    <label for="auth-email-input">Email</label>
+                    <input type="email" id="auth-email-input" required placeholder="you@example.com">
+                </div>
+                <div class="form-group">
+                    <label for="auth-password-input">Password</label>
+                    <input type="password" id="auth-password-input" minlength="6" required placeholder="At least 6 characters">
+                </div>
+                <div class="modal-actions">
+                    <button type="button" id="auth-modal-cancel" class="btn btn-secondary">Cancel</button>
+                    <button type="submit" id="auth-submit-btn" class="btn btn-primary">Log in</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
     <script>
         window.TaskFlow = {
+            isLoggedIn() {
+                return document.body.dataset.loggedIn === 'true';
+            },
             getCsrfToken() {
                 const meta = document.querySelector('meta[name="csrf-token"]');
                 return meta ? meta.getAttribute('content') : '';
@@ -101,8 +139,72 @@
                     okBtn.addEventListener('click', onOk);
                     cancelBtn.addEventListener('click', onCancel);
                 });
+            },
+            openAuthModal(mode = 'login') {
+                const modal = document.getElementById('auth-modal');
+                const tabLogin = document.getElementById('auth-tab-login');
+                const tabSignup = document.getElementById('auth-tab-signup');
+                const nameGroup = document.getElementById('auth-name-group');
+                const title = document.getElementById('auth-modal-title');
+                const submitBtn = document.getElementById('auth-submit-btn');
+                const form = document.getElementById('auth-form');
+
+                form.dataset.mode = mode;
+                if (mode === 'signup') {
+                    tabSignup.classList.add('active');
+                    tabLogin.classList.remove('active');
+                    nameGroup.classList.remove('hidden');
+                    title.textContent = 'Create your account';
+                    submitBtn.textContent = 'Sign up';
+                } else {
+                    tabLogin.classList.add('active');
+                    tabSignup.classList.remove('active');
+                    nameGroup.classList.add('hidden');
+                    title.textContent = 'Welcome back';
+                    submitBtn.textContent = 'Log in';
+                }
+                modal.classList.remove('hidden');
             }
         };
+
+        document.addEventListener('DOMContentLoaded', () => {
+            const openAuthBtn = document.getElementById('open-auth-btn');
+            const logoutBtn = document.getElementById('logout-btn');
+            const authModal = document.getElementById('auth-modal');
+            const authForm = document.getElementById('auth-form');
+
+            if (openAuthBtn) {
+                openAuthBtn.addEventListener('click', () => window.TaskFlow.openAuthModal('login'));
+            }
+            if (logoutBtn) {
+                logoutBtn.addEventListener('click', async () => {
+                    await window.TaskFlow.apiFetch('/api/auth/logout', { method: 'POST' });
+                    window.location.reload();
+                });
+            }
+            document.getElementById('auth-tab-login').addEventListener('click', () => window.TaskFlow.openAuthModal('login'));
+            document.getElementById('auth-tab-signup').addEventListener('click', () => window.TaskFlow.openAuthModal('signup'));
+            document.getElementById('auth-modal-cancel').addEventListener('click', () => authModal.classList.add('hidden'));
+
+            authForm.addEventListener('submit', async (e) => {
+                e.preventDefault();
+                const mode = authForm.dataset.mode || 'login';
+                const email = document.getElementById('auth-email-input').value.trim();
+                const password = document.getElementById('auth-password-input').value;
+                const name = document.getElementById('auth-name-input').value.trim();
+
+                try {
+                    const endpoint = mode === 'signup' ? '/api/auth/signup' : '/api/auth/login';
+                    await window.TaskFlow.apiFetch(endpoint, {
+                        method: 'POST',
+                        body: JSON.stringify({ email, password, name })
+                    });
+                    window.location.reload();
+                } catch (err) {
+                    window.TaskFlow.toast(err.message, 'error');
+                }
+            });
+        });
     </script>
     {% block scripts %}{% endblock %}
 </body>

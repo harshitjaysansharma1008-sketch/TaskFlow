@@ -1,16 +1,22 @@
 import json
+import re
 import urllib.error
 import urllib.request
 import uuid
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
-from flask import Flask, abort, jsonify, render_template, request
+from flask import Flask, abort, g, jsonify, render_template, request, session
 from flask_wtf.csrf import CSRFError, CSRFProtect
+from werkzeug.security import check_password_hash, generate_password_hash
 
 from config import Config
 import database_connectivity as db
 
 csrf = CSRFProtect()
+
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+_MAX_IMAGE_CHARS = 2_000_000  # ~1.5MB binary image in base64
 
 
 def _parse_uuid(value: Any) -> Optional[uuid.UUID]:
@@ -30,6 +36,27 @@ def _clean_str(value: Any, max_len: int) -> str:
     if not isinstance(value, str):
         return ""
     return value.strip()[:max_len]
+
+
+def _clean_color(value: Any, default: str = "#ffffff") -> str:
+    """Validate a 6-digit hex color string."""
+    if isinstance(value, str) and _HEX_COLOR_RE.match(value.strip()):
+        return value.strip().lower()
+    return default
+
+
+def _clean_image_data(value: Any) -> Optional[str]:
+    """Validate base64 image data URLs; return None if not provided."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        return ""
+    v = value.strip()
+    if v == "":
+        return ""
+    if v.startswith("data:image/") and len(v) <= _MAX_IMAGE_CHARS:
+        return v
+    raise ValueError("Invalid or oversized image (max ~1.5MB).")
 
 
 def _serialize_record(record: Dict[str, Any]) -> Dict[str, Any]:
@@ -198,11 +225,32 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
     def db_url() -> str:
         return app.config.get("DATABASE_URL", "")
 
+    @app.before_request
+    def load_logged_in_user():
+        user_id = _parse_uuid(session.get("user_id"))
+        if user_id is None:
+            g.user = None
+        else:
+            try:
+                user = db.get_user_by_id(db_url(), user_id)
+                g.user = _serialize_record(user) if user else None
+            except Exception:
+                g.user = None
+
+    @app.context_processor
+    def inject_user():
+        return {"current_user": getattr(g, "user", None)}
+
+    def current_user_uuid() -> Optional[uuid.UUID]:
+        if getattr(g, "user", None):
+            return _parse_uuid(g.user["id"])
+        return None
+
     # ------------------------------------------------------------------
     # Error Handlers
     # ------------------------------------------------------------------
     @app.errorhandler(CSRFError)
-    def handle_csrf_error(e: CSRFError):
+    def handle_csrf_error(_e: CSRFError):
         if request.path.startswith("/api/"):
             return jsonify({"error": "CSRF token missing or invalid."}), 400
         return render_template("index.html", error="Session expired. Please refresh and try again."), 400
@@ -220,6 +268,47 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
         return "Internal Server Error", 500
 
     # ------------------------------------------------------------------
+    # Auth API
+    # ------------------------------------------------------------------
+    @app.post("/api/auth/signup")
+    def api_signup():
+        data = request.get_json(silent=True) or {}
+        email = _clean_str(data.get("email"), 255).lower()
+        name = _clean_str(data.get("name"), 120) or email.split("@")[0]
+        password = data.get("password") or ""
+
+        if not _EMAIL_RE.match(email):
+            return jsonify({"error": "Please enter a valid email address."}), 400
+        if not isinstance(password, str) or len(password) < 6:
+            return jsonify({"error": "Password must be at least 6 characters."}), 400
+
+        if db.get_user_by_email(db_url(), email):
+            return jsonify({"error": "An account with this email already exists."}), 409
+
+        user = db.create_user(db_url(), email, name, generate_password_hash(password))
+        session["user_id"] = str(user["id"])
+        return jsonify({"user": _serialize_record(user)}), 201
+
+    @app.post("/api/auth/login")
+    def api_login():
+        data = request.get_json(silent=True) or {}
+        email = _clean_str(data.get("email"), 255).lower()
+        password = data.get("password") or ""
+
+        user = db.get_user_by_email(db_url(), email) if email else None
+        if not user or not check_password_hash(user["password_hash"], password):
+            return jsonify({"error": "Invalid email or password."}), 401
+
+        session["user_id"] = str(user["id"])
+        user_safe = {k: v for k, v in user.items() if k != "password_hash"}
+        return jsonify({"user": _serialize_record(user_safe)})
+
+    @app.post("/api/auth/logout")
+    def api_logout():
+        session.pop("user_id", None)
+        return jsonify({"logged_out": True})
+
+    # ------------------------------------------------------------------
     # Page Routes
     # ------------------------------------------------------------------
     @app.get("/")
@@ -228,18 +317,22 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
 
     @app.get("/dashboard")
     def dashboard():
-        boards = [_serialize_record(b) for b in db.get_all_boards(db_url())]
-        return render_template("dashboard.html", boards=boards)
+        q = _clean_str(request.args.get("q", ""), 120)
+        boards = [_serialize_record(b) for b in db.get_visible_boards(db_url(), current_user_uuid(), q)]
+        return render_template("dashboard.html", boards=boards, search_query=q)
 
     @app.get("/boards/<board_id>")
     def board_view(board_id: str):
         parsed_id = _parse_uuid(board_id)
         if not parsed_id:
             abort(404)
+        role = db.get_board_access(db_url(), parsed_id, current_user_uuid())
+        if not role:
+            abort(404)
         board = db.get_board_with_lists_and_cards(db_url(), parsed_id)
         if not board:
             abort(404)
-        return render_template("board.html", board=_serialize_record(board))
+        return render_template("board.html", board=_serialize_record(board), user_role=role)
 
     @app.get("/health")
     def health():
@@ -254,17 +347,28 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
     # ------------------------------------------------------------------
     @app.get("/api/boards")
     def api_list_boards():
-        boards = [_serialize_record(b) for b in db.get_all_boards(db_url())]
+        q = _clean_str(request.args.get("q", ""), 120)
+        boards = [_serialize_record(b) for b in db.get_visible_boards(db_url(), current_user_uuid(), q)]
         return jsonify({"boards": boards})
 
     @app.post("/api/boards")
     def api_create_board():
+        uid = current_user_uuid()
+        if not uid:
+            return jsonify({"error": "Please log in or sign up to create a board."}), 401
+
         data = request.get_json(silent=True) or {}
         name = _clean_str(data.get("name"), 120)
         description = _clean_str(data.get("description", ""), 1000)
+        is_public = bool(data.get("is_public", True))
+        theme_color = _clean_color(data.get("theme_color"), "#4f46e5")
+
         if not name:
             return jsonify({"error": "Board name is required."}), 400
-        board = db.create_board(db_url(), name, description)
+        board = db.create_board(db_url(), name, description, uid, is_public, theme_color)
+        board["user_role"] = "owner"
+        board["list_count"] = 0
+        board["card_count"] = 0
         return jsonify({"board": _serialize_record(board)}), 201
 
     @app.patch("/api/boards/<board_id>")
@@ -272,14 +376,19 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
         parsed_id = _parse_uuid(board_id)
         if not parsed_id:
             return jsonify({"error": "Invalid board ID."}), 400
+        role = db.get_board_access(db_url(), parsed_id, current_user_uuid())
+        if role != "owner":
+            return jsonify({"error": "Only the board owner can update board settings."}), 403
+
         data = request.get_json(silent=True) or {}
         name = _clean_str(data.get("name"), 120)
         if not name:
             return jsonify({"error": "Board name is required."}), 400
-        description = (
-            _clean_str(data["description"], 1000) if "description" in data else None
-        )
-        board = db.update_board(db_url(), parsed_id, name, description)
+        description = _clean_str(data["description"], 1000) if "description" in data else None
+        is_public = bool(data["is_public"]) if "is_public" in data else None
+        theme_color = _clean_color(data["theme_color"], "#4f46e5") if "theme_color" in data else None
+
+        board = db.update_board(db_url(), parsed_id, name, description, is_public, theme_color)
         if not board:
             return jsonify({"error": "Board not found."}), 404
         return jsonify({"board": _serialize_record(board)})
@@ -289,18 +398,74 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
         parsed_id = _parse_uuid(board_id)
         if not parsed_id:
             return jsonify({"error": "Invalid board ID."}), 400
+        role = db.get_board_access(db_url(), parsed_id, current_user_uuid())
+        if role != "owner":
+            return jsonify({"error": "Only the board owner can delete this board."}), 403
         if not db.delete_board(db_url(), parsed_id):
             return jsonify({"error": "Board not found."}), 404
         return jsonify({"deleted": True})
 
     # ------------------------------------------------------------------
-    # List API
+    # Board Members API
     # ------------------------------------------------------------------
+    @app.get("/api/boards/<board_id>/members")
+    def api_get_board_members(board_id: str):
+        parsed_id = _parse_uuid(board_id)
+        if not parsed_id:
+            return jsonify({"error": "Invalid board ID."}), 400
+        role = db.get_board_access(db_url(), parsed_id, current_user_uuid())
+        if role != "owner":
+            return jsonify({"error": "Only the board owner can view members."}), 403
+        members = [_serialize_record(m) for m in db.get_board_members(db_url(), parsed_id)]
+        return jsonify({"members": members})
+
+    @app.post("/api/boards/<board_id>/members")
+    def api_add_board_member(board_id: str):
+        parsed_id = _parse_uuid(board_id)
+        if not parsed_id:
+            return jsonify({"error": "Invalid board ID."}), 400
+        role = db.get_board_access(db_url(), parsed_id, current_user_uuid())
+        if role != "owner":
+            return jsonify({"error": "Only the board owner can manage members."}), 403
+
+        data = request.get_json(silent=True) or {}
+        email = _clean_str(data.get("email"), 255).lower()
+        member_role = data.get("role", "viewer")
+        if not _EMAIL_RE.match(email):
+            return jsonify({"error": "Valid email address is required."}), 400
+        if member_role not in ("viewer", "member"):
+            return jsonify({"error": "Role must be 'viewer' or 'member'."}), 400
+
+        added = db.add_board_member_by_email(db_url(), parsed_id, email, member_role)
+        if not added:
+            return jsonify({"error": "No registered user found with that email."}), 404
+        return jsonify({"member": _serialize_record(added)}), 201
+
+    @app.delete("/api/boards/<board_id>/members/<user_id>")
+    def api_remove_board_member(board_id: str, user_id: str):
+        parsed_board_id = _parse_uuid(board_id)
+        parsed_user_id = _parse_uuid(user_id)
+        if not parsed_board_id or not parsed_user_id:
+            return jsonify({"error": "Invalid ID."}), 400
+        role = db.get_board_access(db_url(), parsed_board_id, current_user_uuid())
+        if role != "owner":
+            return jsonify({"error": "Only the board owner can remove members."}), 403
+        db.remove_board_member(db_url(), parsed_board_id, parsed_user_id)
+        return jsonify({"deleted": True})
+
+    # ------------------------------------------------------------------
+    # List API (requires owner or member)
+    # ------------------------------------------------------------------
+    def _can_edit_board(board_id: uuid.UUID) -> bool:
+        return db.get_board_access(db_url(), board_id, current_user_uuid()) in ("owner", "member")
+
     @app.post("/api/boards/<board_id>/lists")
     def api_create_list(board_id: str):
         parsed_id = _parse_uuid(board_id)
         if not parsed_id:
             return jsonify({"error": "Invalid board ID."}), 400
+        if not _can_edit_board(parsed_id):
+            return jsonify({"error": "You do not have edit access to this board."}), 403
         data = request.get_json(silent=True) or {}
         title = _clean_str(data.get("title"), 120)
         if not title:
@@ -316,13 +481,16 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
         parsed_id = _parse_uuid(list_id)
         if not parsed_id:
             return jsonify({"error": "Invalid list ID."}), 400
+        board_id = db.get_list_board_id(db_url(), parsed_id)
+        if not board_id:
+            return jsonify({"error": "List not found."}), 404
+        if not _can_edit_board(board_id):
+            return jsonify({"error": "You do not have edit access to this board."}), 403
         data = request.get_json(silent=True) or {}
         title = _clean_str(data.get("title"), 120)
         if not title:
             return jsonify({"error": "List title is required."}), 400
         lst = db.update_list(db_url(), parsed_id, title)
-        if not lst:
-            return jsonify({"error": "List not found."}), 404
         return jsonify({"list": _serialize_record(lst)})
 
     @app.delete("/api/lists/<list_id>")
@@ -330,8 +498,12 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
         parsed_id = _parse_uuid(list_id)
         if not parsed_id:
             return jsonify({"error": "Invalid list ID."}), 400
-        if not db.delete_list(db_url(), parsed_id):
+        board_id = db.get_list_board_id(db_url(), parsed_id)
+        if not board_id:
             return jsonify({"error": "List not found."}), 404
+        if not _can_edit_board(board_id):
+            return jsonify({"error": "You do not have edit access to this board."}), 403
+        db.delete_list(db_url(), parsed_id)
         return jsonify({"deleted": True})
 
     @app.post("/api/lists/<list_id>/reorder")
@@ -339,31 +511,46 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
         parsed_id = _parse_uuid(list_id)
         if not parsed_id:
             return jsonify({"error": "Invalid list ID."}), 400
+        board_id = db.get_list_board_id(db_url(), parsed_id)
+        if not board_id:
+            return jsonify({"error": "List not found."}), 404
+        if not _can_edit_board(board_id):
+            return jsonify({"error": "You do not have edit access to this board."}), 403
         data = request.get_json(silent=True) or {}
         position = data.get("position")
         if not isinstance(position, int) or position < 0:
             return jsonify({"error": "Position must be a non-negative integer."}), 400
         lst = db.reorder_list(db_url(), parsed_id, position)
-        if not lst:
-            return jsonify({"error": "List not found."}), 404
         return jsonify({"list": _serialize_record(lst)})
 
     # ------------------------------------------------------------------
-    # Card API
+    # Card API (requires owner or member)
     # ------------------------------------------------------------------
     @app.post("/api/lists/<list_id>/cards")
     def api_create_card(list_id: str):
         parsed_id = _parse_uuid(list_id)
         if not parsed_id:
             return jsonify({"error": "Invalid list ID."}), 400
+        board_id = db.get_list_board_id(db_url(), parsed_id)
+        if not board_id:
+            return jsonify({"error": "List not found."}), 404
+        if not _can_edit_board(board_id):
+            return jsonify({"error": "You do not have edit access to this board."}), 403
+
         data = request.get_json(silent=True) or {}
         title = _clean_str(data.get("title"), 200)
         description = _clean_str(data.get("description", ""), 4000)
+        color = _clean_color(data.get("color"), "#ffffff")
+        label = _clean_str(data.get("label", ""), 40)
+        due_date = _clean_str(data.get("due_date", ""), 20)
+        try:
+            image_data = _clean_image_data(data.get("image_data", "")) or ""
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+
         if not title:
             return jsonify({"error": "Card title is required."}), 400
-        card = db.create_card(db_url(), parsed_id, title, description)
-        if not card:
-            return jsonify({"error": "List not found."}), 404
+        card = db.create_card(db_url(), parsed_id, title, description, color, label, due_date, image_data)
         return jsonify({"card": _serialize_record(card)}), 201
 
     @app.patch("/api/cards/<card_id>")
@@ -371,14 +558,26 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
         parsed_id = _parse_uuid(card_id)
         if not parsed_id:
             return jsonify({"error": "Invalid card ID."}), 400
+        board_id = db.get_card_board_id(db_url(), parsed_id)
+        if not board_id:
+            return jsonify({"error": "Card not found."}), 404
+        if not _can_edit_board(board_id):
+            return jsonify({"error": "You do not have edit access to this board."}), 403
+
         data = request.get_json(silent=True) or {}
         title = _clean_str(data.get("title"), 200)
         description = _clean_str(data.get("description", ""), 4000)
+        color = _clean_color(data.get("color"), "#ffffff")
+        label = _clean_str(data.get("label", ""), 40)
+        due_date = _clean_str(data.get("due_date", ""), 20)
+        try:
+            image_data = _clean_image_data(data.get("image_data"))
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+
         if not title:
             return jsonify({"error": "Card title is required."}), 400
-        card = db.update_card(db_url(), parsed_id, title, description)
-        if not card:
-            return jsonify({"error": "Card not found."}), 404
+        card = db.update_card(db_url(), parsed_id, title, description, color, label, due_date, image_data)
         return jsonify({"card": _serialize_record(card)})
 
     @app.delete("/api/cards/<card_id>")
@@ -386,8 +585,12 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
         parsed_id = _parse_uuid(card_id)
         if not parsed_id:
             return jsonify({"error": "Invalid card ID."}), 400
-        if not db.delete_card(db_url(), parsed_id):
+        board_id = db.get_card_board_id(db_url(), parsed_id)
+        if not board_id:
             return jsonify({"error": "Card not found."}), 404
+        if not _can_edit_board(board_id):
+            return jsonify({"error": "You do not have edit access to this board."}), 403
+        db.delete_card(db_url(), parsed_id)
         return jsonify({"deleted": True})
 
     @app.post("/api/cards/<card_id>/move")
@@ -395,6 +598,11 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
         parsed_card_id = _parse_uuid(card_id)
         if not parsed_card_id:
             return jsonify({"error": "Invalid card ID."}), 400
+        board_id = db.get_card_board_id(db_url(), parsed_card_id)
+        if not board_id:
+            return jsonify({"error": "Card not found."}), 404
+        if not _can_edit_board(board_id):
+            return jsonify({"error": "You do not have edit access to this board."}), 403
 
         data = request.get_json(silent=True) or {}
         dest_list_id = _parse_uuid(data.get("dest_list_id"))
@@ -422,6 +630,8 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
         parsed_id = _parse_uuid(board_id)
         if not parsed_id:
             return jsonify({"error": "Invalid board ID."}), 400
+        if not db.get_board_access(db_url(), parsed_id, current_user_uuid()):
+            return jsonify({"error": "Board not found."}), 404
 
         board = db.get_board_with_lists_and_cards(db_url(), parsed_id)
         if not board:
