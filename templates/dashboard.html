@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}Dashboard — TaskFlow{% endblock %}
+
+{% block nav_actions %}
+<button type="button" id="open-create-board-btn" class="btn btn-primary btn-sm">+ New Board</button>
+{% endblock %}
+
+{% block content %}
+<div class="container page-section">
+    <div class="page-header">
+        <div>
+            <h1 class="page-title">Your Project Boards</h1>
+            <p class="page-subtitle">Create, organize, and track your Kanban workflows.</p>
+        </div>
+        <button type="button" id="open-create-board-btn-2" class="btn btn-primary">+ Create Board</button>
+    </div>
+
+    <div id="boards-grid" class="boards-grid {% if not boards %}hidden{% endif %}">
+        {% for board in boards %}
+        <article class="board-card" data-board-id="{{ board.id }}">
+            <div class="board-card-body">
+                <a href="{{ url_for('board_view', board_id=board.id) }}" class="board-card-title">{{ board.name }}</a>
+                <p class="board-card-desc">{{ board.description or 'No description provided.' }}</p>
+            </div>
+            <div class="board-card-footer">
+                <span class="board-meta">{{ board.list_count }} lists · {{ board.card_count }} cards</span>
+                <div class="board-card-actions">
+                    <button type="button" class="btn-icon rename-board-btn" title="Rename board" data-board-id="{{ board.id }}" data-board-name="{{ board.name }}" data-board-desc="{{ board.description }}">Edit</button>
+                    <button type="button" class="btn-icon btn-icon-danger delete-board-btn" title="Delete board" data-board-id="{{ board.id }}" data-board-name="{{ board.name }}">Delete</button>
+                </div>
+            </div>
+        </article>
+        {% endfor %}
+    </div>
+
+    <div id="empty-boards-state" class="empty-state {% if boards %}hidden{% endif %}">
+        <div class="empty-state-icon">📋</div>
+        <h2>No boards yet</h2>
+        <p>Create your first Kanban board to start organizing tasks and tracking progress.</p>
+        <button type="button" id="empty-create-board-btn" class="btn btn-primary">Create First Board</button>
+    </div>
+</div>
+
+<!-- Create / Edit Board Modal -->
+<div id="board-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="board-modal-title">
+    <div class="modal-card">
+        <h3 id="board-modal-title" class="modal-title">Create Board</h3>
+        <form id="board-form">
+            <input type="hidden" id="board-form-id">
+            <div class="form-group">
+                <label for="board-name-input">Board Name</label>
+                <input type="text" id="board-name-input" maxlength="120" required placeholder="e.g., Product Launch Q2">
+            </div>
+            <div class="form-group">
+                <label for="board-desc-input">Description (optional)</label>
+                <textarea id="board-desc-input" rows="3" maxlength="1000" placeholder="Brief overview of this project..."></textarea>
+            </div>
+            <div class="modal-actions">
+                <button type="button" id="board-modal-cancel" class="btn btn-secondary">Cancel</button>
+                <button type="submit" id="board-modal-submit" class="btn btn-primary">Save Board</button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
+{% endblock %}

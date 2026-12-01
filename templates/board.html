@@ -1,0 +1,158 @@
+{% extends "base.html" %}
+{% block title %}{{ board.name }} — TaskFlow{% endblock %}
+{% block body_class %}board-page{% endblock %}
+
+{% block head_extra %}
+<script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.6/Sortable.min.js"></script>
+{% endblock %}
+
+{% block nav_actions %}
+<button type="button" id="ai-summary-btn" class="btn btn-accent btn-sm">AI Summary</button>
+<button type="button" id="add-list-nav-btn" class="btn btn-primary btn-sm">+ Add List</button>
+{% endblock %}
+
+{% block content %}
+<div class="board-header">
+    <div class="container board-header-inner">
+        <div class="board-title-group">
+            <h1 id="board-title" class="board-title">{{ board.name }}</h1>
+            {% if board.description %}
+            <p class="board-subtitle">{{ board.description }}</p>
+            {% endif %}
+        </div>
+        <div class="board-header-actions">
+            <a href="{{ url_for('dashboard') }}" class="btn btn-secondary btn-sm">All Boards</a>
+        </div>
+    </div>
+</div>
+
+<div class="board-canvas-wrapper">
+    <div id="board-lists" class="board-lists" data-board-id="{{ board.id }}">
+        {% for lst in board.lists %}
+        <section class="kanban-list" data-list-id="{{ lst.id }}">
+            <div class="list-header">
+                <h2 class="list-title">{{ lst.title }}</h2>
+                <div class="list-actions">
+                    <button type="button" class="btn-icon rename-list-btn" title="Rename list">Edit</button>
+                    <button type="button" class="btn-icon btn-icon-danger delete-list-btn" title="Delete list">Del</button>
+                </div>
+            </div>
+            <div class="cards-container" data-list-id="{{ lst.id }}">
+                {% for card in lst.cards %}
+                <article class="kanban-card" data-card-id="{{ card.id }}" data-title="{{ card.title }}" data-description="{{ card.description }}">
+                    <div class="card-title">{{ card.title }}</div>
+                    {% if card.description %}
+                    <p class="card-desc-preview">{{ card.description }}</p>
+                    {% endif %}
+                </article>
+                {% endfor %}
+            </div>
+            <button type="button" class="btn-add-card">+ Add a card</button>
+        </section>
+        {% endfor %}
+
+        <div class="add-list-column">
+            <button type="button" id="add-list-inline-btn" class="btn-add-list">+ Add another list</button>
+        </div>
+    </div>
+</div>
+
+<!-- List Modal -->
+<div id="list-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="list-modal-title">
+    <div class="modal-card modal-sm">
+        <h3 id="list-modal-title" class="modal-title">Add List</h3>
+        <form id="list-form">
+            <input type="hidden" id="list-form-id">
+            <div class="form-group">
+                <label for="list-title-input">List Title</label>
+                <input type="text" id="list-title-input" maxlength="120" required placeholder="e.g., To Do, In Progress, Done">
+            </div>
+            <div class="modal-actions">
+                <button type="button" id="list-modal-cancel" class="btn btn-secondary">Cancel</button>
+                <button type="submit" class="btn btn-primary">Save List</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Card Modal -->
+<div id="card-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="card-modal-title">
+    <div class="modal-card">
+        <h3 id="card-modal-title" class="modal-title">Card Details</h3>
+        <form id="card-form">
+            <input type="hidden" id="card-form-id">
+            <input type="hidden" id="card-form-list-id">
+            <div class="form-group">
+                <label for="card-title-input">Title</label>
+                <input type="text" id="card-title-input" maxlength="200" required placeholder="What needs to be done?">
+            </div>
+            <div class="form-group">
+                <label for="card-desc-input">Description</label>
+                <textarea id="card-desc-input" rows="4" maxlength="4000" placeholder="Add details, acceptance criteria, or notes..."></textarea>
+            </div>
+            <div class="modal-actions modal-actions-split">
+                <button type="button" id="card-delete-btn" class="btn btn-danger hidden">Delete Card</button>
+                <div class="modal-actions-right">
+                    <button type="button" id="card-modal-cancel" class="btn btn-secondary">Cancel</button>
+                    <button type="submit" class="btn btn-primary">Save Card</button>
+                </div>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- AI Summary Modal -->
+<div id="ai-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ai-modal-title">
+    <div class="modal-card modal-lg">
+        <div class="ai-modal-header">
+            <div>
+                <h3 id="ai-modal-title" class="modal-title">AI Board Summary</h3>
+                <span id="ai-source-badge" class="ai-badge">Analyzing...</span>
+            </div>
+            <button type="button" id="ai-modal-close" class="btn btn-secondary btn-sm">Close</button>
+        </div>
+        <div id="ai-loading" class="ai-loading">
+            <div class="spinner"></div>
+            <p>Analyzing board lists, cards, and workflow bottlenecks...</p>
+        </div>
+        <div id="ai-results" class="ai-results hidden">
+            <div class="ai-progress-box">
+                <div class="ai-progress-header">
+                    <span>Overall Progress</span>
+                    <strong id="ai-progress-pct">0%</strong>
+                </div>
+                <div class="progress-bar">
+                    <div id="ai-progress-fill" class="progress-fill" style="width: 0%;"></div>
+                </div>
+                <p id="ai-overall-text" class="ai-overall-text"></p>
+            </div>
+            <div class="ai-grid">
+                <div class="ai-section">
+                    <h4>Completed Tasks</h4>
+                    <ul id="ai-completed-list"></ul>
+                </div>
+                <div class="ai-section">
+                    <h4>In-Progress Tasks</h4>
+                    <ul id="ai-inprogress-list"></ul>
+                </div>
+                <div class="ai-section">
+                    <h4>Pending Tasks</h4>
+                    <ul id="ai-pending-list"></ul>
+                </div>
+                <div class="ai-section">
+                    <h4>Potential Bottlenecks</h4>
+                    <ul id="ai-bottlenecks-list"></ul>
+                </div>
+            </div>
+            <div class="ai-section ai-priorities">
+                <h4>Suggested Priorities</h4>
+                <ul id="ai-priorities-list"></ul>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/board.js') }}"></script>
+{% endblock %}

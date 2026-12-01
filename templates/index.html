@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}TaskFlow — Modern Kanban Project Management{% endblock %}
+
+{% block nav_actions %}
+<a href="{{ url_for('dashboard') }}" class="btn btn-primary btn-sm">Open Workspace</a>
+{% endblock %}
+
+{% block content %}
+<section class="hero">
+    <div class="container hero-inner">
+        <div class="hero-badge">Kanban + AI Insights</div>
+        <h1 class="hero-title">Organize work visually.<br>Ship projects faster.</h1>
+        <p class="hero-subtitle">
+            TaskFlow is a clean, persistent Kanban workspace with drag-and-drop boards,
+            transactional PostgreSQL storage, and instant AI-powered board summaries.
+        </p>
+        <div class="hero-cta">
+            <a href="{{ url_for('dashboard') }}" class="btn btn-primary btn-lg">Go to Dashboard</a>
+        </div>
+    </div>
+</section>
+
+<section class="features">
+    <div class="container features-grid">
+        <article class="feature-card">
+            <div class="feature-icon">01</div>
+            <h3>Structured Kanban Boards</h3>
+            <p>Create dedicated project boards with permanent UUID links, custom lists, and detailed task cards.</p>
+        </article>
+        <article class="feature-card">
+            <div class="feature-icon">02</div>
+            <h3>Smooth Drag &amp; Drop</h3>
+            <p>Reorder cards within lists or move them across stages with transactional database persistence.</p>
+        </article>
+        <article class="feature-card">
+            <div class="feature-icon">03</div>
+            <h3>AI Board Summary</h3>
+            <p>Get an instant breakdown of progress, completed work, bottlenecks, and suggested next priorities.</p>
+        </article>
+    </div>
+</section>
+{% endblock %}
