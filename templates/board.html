@@ -7,7 +7,7 @@
 {% endblock %}
 
 {% block nav_actions %}
-<button type="button" id="ai-summary-btn" class="btn btn-accent btn-sm">AI Summary</button>
+<button type="button" id="ai-summary-btn" class="btn btn-accent btn-sm">{{ 'AI Summary' if has_ai_key else 'Summary' }}</button>
 {% if user_role in ('owner', 'member') %}
 <button type="button" id="add-list-nav-btn" class="btn btn-primary btn-sm">+ Add List</button>
 {% endif %}

@@ -171,10 +171,8 @@ def _build_rule_based_summary(board: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _generate_gemini_summary(board: Dict[str, Any], api_key: str) -> Optional[Dict[str, Any]]:
-    """Call Gemini free-tier API to generate a structured board summary."""
-    # Send only task names and short descriptions, keeping the payload compact
-    # and asking Gemini to return the JSON shape expected by the dashboard.
+def _generate_groq_summary(board: Dict[str, Any], api_key: str) -> Optional[Dict[str, Any]]:
+    """Call Groq free-tier API to generate a structured board summary."""
     compact_lists = [
         {
             "title": lst["title"],
@@ -197,29 +195,31 @@ def _generate_gemini_summary(board: Dict[str, Any], api_key: str) -> Optional[Di
         f"Lists and Cards: {json.dumps(compact_lists)}"
     )
 
-    url = (
-        "https://generativelanguage.googleapis.com/v1beta/models/"
-        f"gemini-2.0-flash:generateContent?key={api_key}"
-    )
+    url = "https://api.groq.com/openai/v1/chat/completions"
     payload = json.dumps({
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.3},
+        "model": "llama-3.3-70b-versatile",
+        "messages": [{"role": "user", "content": prompt}],
+        "response_format": {"type": "json_object"},
+        "temperature": 0.3,
     }).encode("utf-8")
 
     req = urllib.request.Request(
         url,
         data=payload,
-        headers={"Content-Type": "application/json"},
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+        },
         method="POST",
     )
 
     try:
         with urllib.request.urlopen(req, timeout=12) as resp:
             body = json.loads(resp.read().decode("utf-8"))
-        text = body["candidates"][0]["content"]["parts"][0]["text"]
+        text = body["choices"][0]["message"]["content"]
         parsed = json.loads(text)
-        parsed["source"] = "gemini-ai"
-        parsed["source_label"] = "Gemini AI"
+        parsed["source"] = "groq-ai"
+        parsed["source_label"] = "Groq AI"
         return parsed
     except (urllib.error.URLError, KeyError, IndexError, json.JSONDecodeError, TimeoutError):
         return None
@@ -356,7 +356,12 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
         board = db.get_board_with_lists_and_cards(db_url(), parsed_id)
         if not board:
             abort(404)
-        return render_template("board.html", board=_serialize_record(board), user_role=role)
+        return render_template(
+            "board.html",
+            board=_serialize_record(board),
+            user_role=role,
+            has_ai_key=bool(app.config.get("GROQ_API_KEY")),
+        )
 
     @app.get("/health")
     def health():
@@ -669,10 +674,10 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
         if not board:
             return jsonify({"error": "Board not found."}), 404
 
-        api_key = app.config.get("GEMINI_API_KEY", "")
+        api_key = app.config.get("GROQ_API_KEY", "")
         summary = None
         if api_key:
-            summary = _generate_gemini_summary(board, api_key)
+            summary = _generate_groq_summary(board, api_key)
         if summary is None:
             # Keep the feature usable if Gemini is not configured or its request
             # fails: the local analyzer derives the summary from board titles.
