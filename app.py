@@ -161,7 +161,7 @@ def _generate_groq_summary(board: Dict[str, Any], api_key: str) -> Optional[Dict
 
     url = "https://api.groq.com/openai/v1/chat/completions"
     payload = json.dumps({
-        "model": "llama-3.3-70b-versatile",
+        "model": "openai/gpt-oss-120b",
         "messages": [{"role": "user", "content": prompt}],
         "response_format": {"type": "json_object"},
         "temperature": 0.3,
@@ -173,6 +173,7 @@ def _generate_groq_summary(board: Dict[str, Any], api_key: str) -> Optional[Dict
         headers={
             "Content-Type": "application/json",
             "Authorization": f"Bearer {api_key}",
+            "User-Agent": "TaskFlow/1.0",
         },
         method="POST",
     )
@@ -204,7 +205,7 @@ def _generate_groq_list_summary(lst: Dict[str, Any], api_key: str) -> Optional[D
 
     url = "https://api.groq.com/openai/v1/chat/completions"
     payload = json.dumps({
-        "model": "llama-3.3-70b-versatile",
+        "model": "openai/gpt-oss-120b",
         "messages": [
             {"role": "system", "content": system_msg},
             {"role": "user", "content": user_msg},
@@ -216,7 +217,11 @@ def _generate_groq_list_summary(lst: Dict[str, Any], api_key: str) -> Optional[D
     req = urllib.request.Request(
         url,
         data=payload,
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+            "User-Agent": "TaskFlow/1.0",
+        },
         method="POST",
     )
     try:
