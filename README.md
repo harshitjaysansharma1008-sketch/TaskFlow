@@ -31,7 +31,6 @@ A Trello-inspired Kanban project management web application built with **Python,
    ```
 3. Run the SQL migrations in your Supabase SQL Editor:
    - `migrations/001_initial_schema.sql`
-   - `migrations/002_auth_and_enhancements.sql`
 4. Create `.env` from `.env.example` and fill in `SECRET_KEY` and `DATABASE_URL`.
 5. Start the app:
    ```bash
