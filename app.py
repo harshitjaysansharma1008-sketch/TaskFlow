@@ -84,24 +84,13 @@ def _serialize_record(record: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-def _classify_list(title: str) -> str:
-    """Classify a Kanban list title into completed, in_progress, or pending."""
-    t = title.lower()
-    if any(k in t for k in ("done", "complete", "completed", "finished", "shipped", "closed", "resolved")):
-        return "completed"
-    if any(k in t for k in ("progress", "doing", "active", "working", "review", "testing", "qa", "blocked")):
-        return "in_progress"
-    return "pending"
-
-
 def _build_rule_based_summary(board: Dict[str, Any]) -> Dict[str, Any]:
-    """Generate a structured, deterministic board summary when no AI API key is configured."""
+    """Generate a structured board metadata overview without assuming fixed list statuses."""
     lists = board.get("lists", [])
-    completed_tasks: List[str] = []
-    in_progress_tasks: List[str] = []
-    pending_tasks: List[str] = []
-    bottlenecks: List[str] = []
-    priorities: List[str] = []
+    list_breakdown: List[str] = []
+    cards_with_due_dates: List[str] = []
+    cards_with_labels: List[str] = []
+    insights: List[str] = []
 
     total_cards = 0
     no_desc_count = 0
@@ -109,65 +98,40 @@ def _build_rule_based_summary(board: Dict[str, Any]) -> Dict[str, Any]:
     for lst in lists:
         cards = lst.get("cards", [])
         total_cards += len(cards)
-        bucket = _classify_list(lst["title"])
+        list_breakdown.append(f"{lst['title']}: {len(cards)} card(s)")
 
         for card in cards:
-            label = f"{card['title']} ({lst['title']})"
             if not (card.get("description") or "").strip():
                 no_desc_count += 1
-            if bucket == "completed":
-                completed_tasks.append(label)
-            elif bucket == "in_progress":
-                in_progress_tasks.append(label)
-            else:
-                pending_tasks.append(label)
+            if (card.get("due_date") or "").strip():
+                cards_with_due_dates.append(f"{card['title']} (Due: {card['due_date']})")
+            if (card.get("label") or "").strip():
+                cards_with_labels.append(f"{card['title']} [{card['label']}]")
 
-        if bucket == "in_progress" and len(cards) >= 4:
-            bottlenecks.append(
-                f"'{lst['title']}' has {len(cards)} active items — consider limiting work-in-progress."
-            )
-        if "blocked" in lst["title"].lower() and len(cards) > 0:
-            bottlenecks.append(f"{len(cards)} task(s) are sitting in '{lst['title']}'.")
+    overall = (
+        f"Board '{board['name']}' has {len(lists)} list(s) and {total_cards} total card(s)."
+    )
 
     if total_cards == 0:
-        progress_pct = 0
-        overall = (
-            f"Board '{board['name']}' has {len(lists)} list(s) and no cards yet. "
-            "Add tasks to begin tracking progress."
-        )
+        insights.append("No cards yet — add cards to your lists to start organizing.")
     else:
-        progress_pct = round((len(completed_tasks) / total_cards) * 100)
-        overall = (
-            f"Board '{board['name']}' is {progress_pct}% complete "
-            f"({len(completed_tasks)} of {total_cards} tasks completed across {len(lists)} lists)."
-        )
-
-    if no_desc_count > 0 and total_cards > 0:
-        bottlenecks.append(f"{no_desc_count} card(s) lack descriptions, which may slow down handoffs.")
-    if len(in_progress_tasks) == 0 and len(pending_tasks) > 0:
-        bottlenecks.append("No tasks are currently in progress while pending tasks are waiting.")
-    if not bottlenecks and total_cards > 0:
-        bottlenecks.append("No major workflow bottlenecks detected.")
-
-    if in_progress_tasks:
-        priorities.append(f"Finish active work: {in_progress_tasks[0]}")
-    if pending_tasks:
-        priorities.append(f"Pull next pending task: {pending_tasks[0]}")
-    if no_desc_count > 0:
-        priorities.append("Add clear acceptance criteria to cards missing descriptions.")
-    if not priorities:
-        priorities.append("Create initial lists and cards to kick off execution.")
+        if no_desc_count > 0:
+            insights.append(f"{no_desc_count} card(s) have no description.")
+        if not cards_with_due_dates:
+            insights.append("No due dates set on any cards.")
+        if not insights:
+            insights.append("All cards have descriptions.")
 
     return {
         "source": "rule-based",
-        "source_label": "Meta Data (Rule-Based Analysis)",
-        "progress_percent": progress_pct,
+        "source_label": "Board Meta Data",
+        "progress_percent": 100 if total_cards > 0 else 0,
         "overall_progress": overall,
-        "completed_tasks": completed_tasks[:8],
-        "in_progress_tasks": in_progress_tasks[:8],
-        "pending_tasks": pending_tasks[:8],
-        "bottlenecks": bottlenecks[:5],
-        "suggested_priorities": priorities[:5],
+        "completed_tasks": list_breakdown[:8],
+        "in_progress_tasks": cards_with_labels[:8],
+        "pending_tasks": cards_with_due_dates[:8],
+        "bottlenecks": insights[:5],
+        "suggested_priorities": [f"Total lists: {len(lists)}", f"Total cards: {total_cards}"],
     }
 
 
