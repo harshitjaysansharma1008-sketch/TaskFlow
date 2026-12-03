@@ -376,6 +376,11 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!listEl) return;
         const listId = listEl.dataset.listId;
 
+        if (e.target.closest('.list-ai-btn')) {
+            openSummaryModal(`/api/lists/${listId}/ai-summary`, 'List AI Summary');
+            return;
+        }
+
         if (canEdit && e.target.closest('.rename-list-btn')) {
             openListModal(listId, listEl.querySelector('.list-title').textContent);
             return;
@@ -431,35 +436,54 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     };
 
-    document.getElementById('ai-summary-btn').addEventListener('click', async () => {
+    const openSummaryModal = async (endpoint, modalHeading) => {
+        document.getElementById('ai-modal-title').textContent = modalHeading;
         aiModal.classList.remove('hidden');
         aiLoading.classList.remove('hidden');
         aiResults.classList.add('hidden');
         aiSourceBadge.textContent = 'Analyzing...';
 
         try {
-            const res = await TaskFlow.apiFetch(`/api/boards/${boardId}/ai-summary`, {
-                method: 'POST'
-            });
+            const res = await TaskFlow.apiFetch(endpoint, { method: 'POST' });
             const s = res.summary;
-            aiSourceBadge.textContent = s.source_label || s.source;
-            const pct = Math.max(0, Math.min(100, Number(s.progress_percent) || 0));
-            document.getElementById('ai-progress-pct').textContent = `${pct}%`;
-            document.getElementById('ai-progress-fill').style.width = `${pct}%`;
-            document.getElementById('ai-overall-text').textContent = s.overall_progress || '';
+            aiSourceBadge.textContent = s.source_label || s.source || 'Summary';
 
-            populateList('ai-completed-list', s.completed_tasks);
-            populateList('ai-inprogress-list', s.in_progress_tasks);
-            populateList('ai-pending-list', s.pending_tasks);
-            populateList('ai-bottlenecks-list', s.bottlenecks);
-            populateList('ai-priorities-list', s.suggested_priorities);
+            if (s.overview !== undefined) {
+                // List-level AI summary
+                document.getElementById('ai-progress-pct').textContent = '';
+                document.getElementById('ai-progress-fill').style.width = '100%';
+                document.getElementById('ai-overall-text').textContent = s.overview || '';
+                populateList('ai-completed-list', s.key_items);
+                populateList('ai-inprogress-list', []);
+                populateList('ai-pending-list', []);
+                populateList('ai-bottlenecks-list', []);
+                populateList('ai-priorities-list', s.suggested_next_step ? [s.suggested_next_step] : []);
+            } else {
+                const pct = Math.max(0, Math.min(100, Number(s.progress_percent) || 0));
+                document.getElementById('ai-progress-pct').textContent = `${pct}%`;
+                document.getElementById('ai-progress-fill').style.width = `${pct}%`;
+                document.getElementById('ai-overall-text').textContent = s.overall_progress || '';
+                populateList('ai-completed-list', s.completed_tasks);
+                populateList('ai-inprogress-list', s.in_progress_tasks);
+                populateList('ai-pending-list', s.pending_tasks);
+                populateList('ai-bottlenecks-list', s.bottlenecks);
+                populateList('ai-priorities-list', s.suggested_priorities);
+            }
 
             aiLoading.classList.add('hidden');
             aiResults.classList.remove('hidden');
         } catch (err) {
             aiModal.classList.add('hidden');
-            TaskFlow.toast(err.message || 'Failed to generate AI summary.', 'error');
+            TaskFlow.toast(err.message || 'Failed to generate summary.', 'error');
         }
+    };
+
+    document.getElementById('metadata-btn').addEventListener('click', () => {
+        openSummaryModal(`/api/boards/${boardId}/metadata`, 'Board Meta Data');
+    });
+
+    document.getElementById('ai-summary-btn').addEventListener('click', () => {
+        openSummaryModal(`/api/boards/${boardId}/ai-summary`, 'AI Board Summary');
     });
 
     document.getElementById('ai-modal-close').addEventListener('click', () => {

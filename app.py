@@ -160,7 +160,7 @@ def _build_rule_based_summary(board: Dict[str, Any]) -> Dict[str, Any]:
 
     return {
         "source": "rule-based",
-        "source_label": "Rule-Based Analysis (No AI API key configured)",
+        "source_label": "Meta Data (Rule-Based Analysis)",
         "progress_percent": progress_pct,
         "overall_progress": overall,
         "completed_tasks": completed_tasks[:8],
@@ -220,6 +220,47 @@ def _generate_groq_summary(board: Dict[str, Any], api_key: str) -> Optional[Dict
         parsed = json.loads(text)
         parsed["source"] = "groq-ai"
         parsed["source_label"] = "Groq AI"
+        return parsed
+    except (urllib.error.URLError, KeyError, IndexError, json.JSONDecodeError, TimeoutError):
+        return None
+
+
+def _generate_groq_list_summary(lst: Dict[str, Any], api_key: str) -> Optional[Dict[str, Any]]:
+    """Call Groq API to summarize a single list using its title, card titles, and descriptions."""
+    compact_cards = [
+        {"title": c["title"], "description": (c.get("description") or "")[:300]}
+        for c in lst.get("cards", [])
+    ]
+    system_msg = (
+        "You are a concise project management assistant. Summarize the given Kanban list "
+        "and return ONLY valid JSON with keys: overview (string), key_items (array of strings), "
+        "and suggested_next_step (string)."
+    )
+    user_msg = f"List Title: {lst['title']}\nCards: {json.dumps(compact_cards)}"
+
+    url = "https://api.groq.com/openai/v1/chat/completions"
+    payload = json.dumps({
+        "model": "llama-3.3-70b-versatile",
+        "messages": [
+            {"role": "system", "content": system_msg},
+            {"role": "user", "content": user_msg},
+        ],
+        "response_format": {"type": "json_object"},
+        "temperature": 0.3,
+    }).encode("utf-8")
+
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+        parsed = json.loads(body["choices"][0]["message"]["content"])
+        parsed["list_title"] = lst["title"]
+        parsed["source_label"] = "Groq AI (List Summary)"
         return parsed
     except (urllib.error.URLError, KeyError, IndexError, json.JSONDecodeError, TimeoutError):
         return None
@@ -329,6 +370,23 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
         session.pop("user_id", None)
         return jsonify({"logged_out": True})
 
+    @app.patch("/api/auth/settings")
+    def api_update_user_settings():
+        uid = current_user_uuid()
+        if not uid:
+            return jsonify({"error": "Please log in to update settings."}), 401
+        data = request.get_json(silent=True) or {}
+        show_list_ai = bool(data.get("show_list_ai", False))
+        raw_key = data.get("groq_api_key")
+        groq_key = _clean_str(raw_key, 255) if raw_key is not None else None
+        updated = db.update_user_ai_settings(db_url(), uid, groq_key, show_list_ai)
+        if not updated:
+            return jsonify({"error": "User not found."}), 404
+        return jsonify({
+            "has_groq_key": bool(updated.get("groq_api_key")),
+            "show_list_ai": bool(updated.get("show_list_ai")),
+        })
+
     # ------------------------------------------------------------------
     # Page Routes
     # ------------------------------------------------------------------
@@ -360,7 +418,8 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
             "board.html",
             board=_serialize_record(board),
             user_role=role,
-            has_ai_key=bool(app.config.get("GROQ_API_KEY")),
+            has_ai_key=bool(g.user and g.user.get("groq_api_key")),
+            show_list_ai=bool(g.user and g.user.get("show_list_ai")),
         )
 
     @app.get("/health")
@@ -660,8 +719,20 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
         return jsonify({"card": _serialize_record(card)})
 
     # ------------------------------------------------------------------
-    # AI Board Summary API
+    # Board Meta Data & AI Summary APIs
     # ------------------------------------------------------------------
+    @app.post("/api/boards/<board_id>/metadata")
+    def api_board_metadata(board_id: str):
+        parsed_id = _parse_uuid(board_id)
+        if not parsed_id:
+            return jsonify({"error": "Invalid board ID."}), 400
+        if not db.get_board_access(db_url(), parsed_id, current_user_uuid()):
+            return jsonify({"error": "Board not found."}), 404
+        board = db.get_board_with_lists_and_cards(db_url(), parsed_id)
+        if not board:
+            return jsonify({"error": "Board not found."}), 404
+        return jsonify({"summary": _build_rule_based_summary(board)})
+
     @app.post("/api/boards/<board_id>/ai-summary")
     def api_board_ai_summary(board_id: str):
         parsed_id = _parse_uuid(board_id)
@@ -670,18 +741,40 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
         if not db.get_board_access(db_url(), parsed_id, current_user_uuid()):
             return jsonify({"error": "Board not found."}), 404
 
+        api_key = (g.user or {}).get("groq_api_key", "").strip()
+        if not api_key:
+            return jsonify({"error": "Enter your Groq API key in Profile Settings (top-right) to enable AI Summary."}), 400
+
         board = db.get_board_with_lists_and_cards(db_url(), parsed_id)
         if not board:
             return jsonify({"error": "Board not found."}), 404
 
-        api_key = app.config.get("GROQ_API_KEY", "")
-        summary = None
-        if api_key:
-            summary = _generate_groq_summary(board, api_key)
+        summary = _generate_groq_summary(board, api_key)
         if summary is None:
-            # Keep the feature usable if Gemini is not configured or its request
-            # fails: the local analyzer derives the summary from board titles.
-            summary = _build_rule_based_summary(board)
+            return jsonify({"error": "Groq API request failed. Please check your API key in Profile Settings."}), 502
+
+        return jsonify({"summary": summary})
+
+    @app.post("/api/lists/<list_id>/ai-summary")
+    def api_list_ai_summary(list_id: str):
+        parsed_id = _parse_uuid(list_id)
+        if not parsed_id:
+            return jsonify({"error": "Invalid list ID."}), 400
+        board_id = db.get_list_board_id(db_url(), parsed_id)
+        if not board_id or not db.get_board_access(db_url(), board_id, current_user_uuid()):
+            return jsonify({"error": "List not found."}), 404
+
+        api_key = (g.user or {}).get("groq_api_key", "").strip()
+        if not api_key:
+            return jsonify({"error": "Enter your Groq API key in Profile Settings (top-right) to enable AI Summary."}), 400
+
+        lst = db.get_list_with_cards(db_url(), parsed_id)
+        if not lst:
+            return jsonify({"error": "List not found."}), 404
+
+        summary = _generate_groq_list_summary(lst, api_key)
+        if summary is None:
+            return jsonify({"error": "Groq API request failed. Please check your API key in Profile Settings."}), 502
 
         return jsonify({"summary": summary})
 

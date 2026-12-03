@@ -110,7 +110,7 @@ def test_ai_summary_rule_based_fallback(client):
     }
     with patch("database_connectivity.get_board_access", return_value="viewer"), \
          patch("database_connectivity.get_board_with_lists_and_cards", return_value=mock_board):
-        resp = client.post(f"/api/boards/{bid}/ai-summary")
+        resp = client.post(f"/api/boards/{bid}/metadata")
     assert resp.status_code == 200
     summary = resp.get_json()["summary"]
     assert summary["source"] == "rule-based"

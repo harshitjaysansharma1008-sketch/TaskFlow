@@ -22,7 +22,7 @@
                 <a href="{{ url_for('dashboard') }}" class="nav-link">Dashboard</a>
                 {% block nav_actions %}{% endblock %}
                 {% if current_user %}
-                <span class="nav-user" title="{{ current_user.email }}">{{ current_user.name }}</span>
+                <button type="button" id="open-profile-btn" class="nav-user" title="Profile & AI Settings">{{ current_user.name }} ⚙</button>
                 <button type="button" id="logout-btn" class="btn btn-secondary btn-sm">Log out</button>
                 {% else %}
                 <button type="button" id="open-auth-btn" class="btn btn-secondary btn-sm">Log in / Sign up</button>
@@ -74,6 +74,30 @@
                 <div class="modal-actions">
                     <button type="button" id="auth-modal-cancel" class="btn btn-secondary">Cancel</button>
                     <button type="submit" id="auth-submit-btn" class="btn btn-primary">Log in</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Profile & AI Settings Modal -->
+    <div id="profile-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="profile-modal-title">
+        <div class="modal-card modal-sm">
+            <h3 id="profile-modal-title" class="modal-title">Profile &amp; AI Settings</h3>
+            <form id="profile-settings-form">
+                <div class="form-group">
+                    <label for="profile-groq-key">Groq API Key (optional)</label>
+                    <input type="password" id="profile-groq-key" placeholder="{{ 'Saved (enter new key to replace)' if current_user and current_user.groq_api_key else 'gsk_...' }}">
+                </div>
+                <div class="form-group" style="display:flex;align-items:center;gap:8px;">
+                    <input type="checkbox" id="profile-show-list-ai" style="width:auto;" {{ 'checked' if current_user and current_user.show_list_ai else '' }}>
+                    <label for="profile-show-list-ai" style="margin:0;">Show Mini AI Summary icon on lists</label>
+                </div>
+                <div class="modal-actions modal-actions-split">
+                    <button type="button" id="profile-clear-key-btn" class="btn btn-secondary btn-sm">Clear Key</button>
+                    <div class="modal-actions-right">
+                        <button type="button" id="profile-modal-cancel" class="btn btn-secondary">Cancel</button>
+                        <button type="submit" class="btn btn-primary">Save</button>
+                    </div>
                 </div>
             </form>
         </div>
@@ -175,6 +199,45 @@
 
             if (openAuthBtn) {
                 openAuthBtn.addEventListener('click', () => window.TaskFlow.openAuthModal('login'));
+            }
+            const openProfileBtn = document.getElementById('open-profile-btn');
+            const profileModal = document.getElementById('profile-modal');
+            const profileForm = document.getElementById('profile-settings-form');
+            if (openProfileBtn && profileModal) {
+                openProfileBtn.addEventListener('click', () => profileModal.classList.remove('hidden'));
+                document.getElementById('profile-modal-cancel').addEventListener('click', () => profileModal.classList.add('hidden'));
+                document.getElementById('profile-clear-key-btn').addEventListener('click', async () => {
+                    try {
+                        await window.TaskFlow.apiFetch('/api/auth/settings', {
+                            method: 'PATCH',
+                            body: JSON.stringify({
+                                groq_api_key: '',
+                                show_list_ai: document.getElementById('profile-show-list-ai').checked
+                            })
+                        });
+                        window.TaskFlow.toast('Groq API key cleared');
+                        window.location.reload();
+                    } catch (err) {
+                        window.TaskFlow.toast(err.message, 'error');
+                    }
+                });
+                profileForm.addEventListener('submit', async (e) => {
+                    e.preventDefault();
+                    const keyVal = document.getElementById('profile-groq-key').value.trim();
+                    const showListAi = document.getElementById('profile-show-list-ai').checked;
+                    const payload = { show_list_ai: showListAi };
+                    if (keyVal) payload.groq_api_key = keyVal;
+                    try {
+                        await window.TaskFlow.apiFetch('/api/auth/settings', {
+                            method: 'PATCH',
+                            body: JSON.stringify(payload)
+                        });
+                        window.TaskFlow.toast('Settings saved');
+                        window.location.reload();
+                    } catch (err) {
+                        window.TaskFlow.toast(err.message, 'error');
+                    }
+                });
             }
             if (logoutBtn) {
                 logoutBtn.addEventListener('click', async () => {

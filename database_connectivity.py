@@ -101,10 +101,44 @@ def get_user_by_email(database_url: str, email: str) -> Optional[Dict[str, Any]]
 
 def get_user_by_id(database_url: str, user_id: uuid.UUID) -> Optional[Dict[str, Any]]:
     """Fetch a user by UUID (without password_hash)."""
-    query = "SELECT id, email, name, created_at FROM users WHERE id = %s;"
+    query = """
+        SELECT id, email, name, groq_api_key, show_list_ai, created_at
+        FROM users
+        WHERE id = %s;
+    """
     with get_db_connection(database_url) as conn:
         with conn.cursor() as cur:
             cur.execute(query, (user_id,))
+            return cur.fetchone()
+
+
+def update_user_ai_settings(
+    database_url: str,
+    user_id: uuid.UUID,
+    groq_api_key: Optional[str],
+    show_list_ai: bool,
+) -> Optional[Dict[str, Any]]:
+    """Update a user's Groq API key (if provided) and list AI icon preference."""
+    if groq_api_key is None:
+        query = """
+            UPDATE users
+            SET show_list_ai = %s
+            WHERE id = %s
+            RETURNING id, email, name, groq_api_key, show_list_ai, created_at;
+        """
+        params = (show_list_ai, user_id)
+    else:
+        query = """
+            UPDATE users
+            SET groq_api_key = %s, show_list_ai = %s
+            WHERE id = %s
+            RETURNING id, email, name, groq_api_key, show_list_ai, created_at;
+        """
+        params = (groq_api_key, show_list_ai, user_id)
+
+    with get_db_connection(database_url) as conn:
+        with conn.cursor() as cur:
+            cur.execute(query, params)
             return cur.fetchone()
 
 
@@ -400,6 +434,30 @@ def get_list_board_id(database_url: str, list_id: uuid.UUID) -> Optional[uuid.UU
             cur.execute("SELECT board_id FROM lists WHERE id = %s;", (list_id,))
             row = cur.fetchone()
             return row["board_id"] if row else None
+
+
+def get_list_with_cards(database_url: str, list_id: uuid.UUID) -> Optional[Dict[str, Any]]:
+    """Return a single list and its ordered cards."""
+    with get_db_connection(database_url) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, board_id, title, position FROM lists WHERE id = %s;",
+                (list_id,),
+            )
+            lst = cur.fetchone()
+            if not lst:
+                return None
+            cur.execute(
+                """
+                SELECT id, title, description, position, label, due_date
+                FROM cards
+                WHERE list_id = %s
+                ORDER BY position ASC, created_at ASC;
+                """,
+                (list_id,),
+            )
+            lst["cards"] = list(cur.fetchall())
+            return lst
 
 
 def get_card_board_id(database_url: str, card_id: uuid.UUID) -> Optional[uuid.UUID]:

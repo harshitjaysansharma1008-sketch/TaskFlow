@@ -7,7 +7,8 @@
 {% endblock %}
 
 {% block nav_actions %}
-<button type="button" id="ai-summary-btn" class="btn btn-accent btn-sm">{{ 'AI Summary' if has_ai_key else 'Summary' }}</button>
+<button type="button" id="metadata-btn" class="btn btn-secondary btn-sm">Meta Data</button>
+<button type="button" id="ai-summary-btn" class="btn btn-accent btn-sm">AI Summary</button>
 {% if user_role in ('owner', 'member') %}
 <button type="button" id="add-list-nav-btn" class="btn btn-primary btn-sm">+ Add List</button>
 {% endif %}
@@ -41,7 +42,12 @@
         {% for lst in board.lists %}
         <section class="kanban-list" data-list-id="{{ lst.id }}">
             <div class="list-header">
-                <h2 class="list-title">{{ lst.title }}</h2>
+                <div style="display:flex;align-items:center;gap:6px;">
+                    <h2 class="list-title">{{ lst.title }}</h2>
+                    {% if show_list_ai %}
+                    <button type="button" class="btn-icon list-ai-btn" title="AI Summary for this list">✨</button>
+                    {% endif %}
+                </div>
                 {% if user_role in ('owner', 'member') %}
                 <div class="list-actions">
                     <button type="button" class="btn-icon rename-list-btn" title="Rename list">Edit</button>
