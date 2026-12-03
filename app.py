@@ -1,3 +1,11 @@
+"""Flask application and HTTP API for TaskFlow.
+
+This module is the application/controller layer: it configures Flask, validates
+browser and API input, manages login sessions and CSRF protection, enforces
+board permissions, renders templates, and delegates database operations to
+``database_connectivity.py``.
+"""
+
 import json
 import re
 import urllib.error
@@ -61,6 +69,8 @@ def _clean_image_data(value: Any) -> Optional[str]:
 
 def _serialize_record(record: Dict[str, Any]) -> Dict[str, Any]:
     """Convert UUID and datetime fields to JSON-safe strings."""
+    # Browser templates and JSON responses cannot use UUID/datetime objects
+    # directly, so convert nested database records into strings first.
     out: Dict[str, Any] = {}
     for k, v in record.items():
         if isinstance(v, uuid.UUID):
@@ -163,6 +173,8 @@ def _build_rule_based_summary(board: Dict[str, Any]) -> Dict[str, Any]:
 
 def _generate_gemini_summary(board: Dict[str, Any], api_key: str) -> Optional[Dict[str, Any]]:
     """Call Gemini free-tier API to generate a structured board summary."""
+    # Send only task names and short descriptions, keeping the payload compact
+    # and asking Gemini to return the JSON shape expected by the dashboard.
     compact_lists = [
         {
             "title": lst["title"],
@@ -215,6 +227,8 @@ def _generate_gemini_summary(board: Dict[str, Any], api_key: str) -> Optional[Di
 
 def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
     """Create and configure the Flask application."""
+    # The application factory allows tests or alternate deployments to override
+    # configuration (for example, disabling CSRF and using a test database).
     app = Flask(__name__)
     app.config.from_object(Config)
     if test_config:
@@ -227,6 +241,8 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
 
     @app.before_request
     def load_logged_in_user():
+        # Restore the user associated with the secure Flask session for every
+        # request and expose it through the request-local `g` object.
         user_id = _parse_uuid(session.get("user_id"))
         if user_id is None:
             g.user = None
@@ -239,6 +255,7 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
 
     @app.context_processor
     def inject_user():
+        # Make the currently logged-in user available to every Jinja template.
         return {"current_user": getattr(g, "user", None)}
 
     def current_user_uuid() -> Optional[uuid.UUID]:
@@ -251,6 +268,7 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
     # ------------------------------------------------------------------
     @app.errorhandler(CSRFError)
     def handle_csrf_error(_e: CSRFError):
+        # API clients receive JSON errors; browser page requests receive HTML.
         if request.path.startswith("/api/"):
             return jsonify({"error": "CSRF token missing or invalid."}), 400
         return render_template("index.html", error="Session expired. Please refresh and try again."), 400
@@ -285,6 +303,8 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
         if db.get_user_by_email(db_url(), email):
             return jsonify({"error": "An account with this email already exists."}), 409
 
+        # Werkzeug hashes the password before it reaches PostgreSQL; the plain
+        # password is never stored.
         user = db.create_user(db_url(), email, name, generate_password_hash(password))
         session["user_id"] = str(user["id"])
         return jsonify({"user": _serialize_record(user)}), 201
@@ -299,6 +319,7 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
         if not user or not check_password_hash(user["password_hash"], password):
             return jsonify({"error": "Invalid email or password."}), 401
 
+        # The login session stores only the user UUID, not the password or hash.
         session["user_id"] = str(user["id"])
         user_safe = {k: v for k, v in user.items() if k != "password_hash"}
         return jsonify({"user": _serialize_record(user_safe)})
@@ -318,6 +339,7 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
     @app.get("/dashboard")
     def dashboard():
         q = _clean_str(request.args.get("q", ""), 120)
+        # The database applies public/private board visibility and search filtering.
         boards = [_serialize_record(b) for b in db.get_visible_boards(db_url(), current_user_uuid(), q)]
         return render_template("dashboard.html", boards=boards, search_query=q)
 
@@ -326,6 +348,8 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
         parsed_id = _parse_uuid(board_id)
         if not parsed_id:
             abort(404)
+        # Resolve the effective role before loading the board: owner, member,
+        # viewer, or no access. This is also checked again by mutating APIs.
         role = db.get_board_access(db_url(), parsed_id, current_user_uuid())
         if not role:
             abort(404)
@@ -366,6 +390,8 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
         if not name:
             return jsonify({"error": "Board name is required."}), 400
         board = db.create_board(db_url(), name, description, uid, is_public, theme_color)
+        # Add presentation fields that are derived by the UI/API but are not
+        # persisted columns in the newly created board row.
         board["user_role"] = "owner"
         board["list_count"] = 0
         board["card_count"] = 0
@@ -457,6 +483,8 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
     # List API (requires owner or member)
     # ------------------------------------------------------------------
     def _can_edit_board(board_id: uuid.UUID) -> bool:
+        # Members and owners may change board content; viewers and unauthenticated
+        # users may only read boards they are allowed to access.
         return db.get_board_access(db_url(), board_id, current_user_uuid()) in ("owner", "member")
 
     @app.post("/api/boards/<board_id>/lists")
@@ -544,6 +572,8 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
         label = _clean_str(data.get("label", ""), 40)
         due_date = _clean_str(data.get("due_date", ""), 20)
         try:
+            # Card images are embedded as validated data URLs instead of being
+            # uploaded to a separate object-storage service.
             image_data = _clean_image_data(data.get("image_data", "")) or ""
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
@@ -614,6 +644,8 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
             return jsonify({"error": "Position must be a non-negative integer."}), 400
 
         try:
+            # The database also verifies that the destination list belongs to
+            # the same board, preventing cards from crossing board boundaries.
             card = db.move_card(db_url(), parsed_card_id, dest_list_id, position)
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
@@ -642,6 +674,8 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
         if api_key:
             summary = _generate_gemini_summary(board, api_key)
         if summary is None:
+            # Keep the feature usable if Gemini is not configured or its request
+            # fails: the local analyzer derives the summary from board titles.
             summary = _build_rule_based_summary(board)
 
         return jsonify({"summary": summary})
@@ -652,4 +686,6 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
 app = create_app()
 
 if __name__ == "__main__":
+    # The development server is used by local runs; production uses Gunicorn
+    # as defined in Procfile.
     app.run(debug=True)

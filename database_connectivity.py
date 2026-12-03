@@ -1,3 +1,16 @@
+"""Database access layer for TaskFlow's Flask application.
+
+The request flow is: browser actions reach Flask routes in ``app.py``, those
+routes call the functions below, and these functions read or update PostgreSQL.
+The tables are created by the SQL files in ``migrations/``. Keeping SQL here
+lets the route layer focus on request validation and application behavior.
+
+Each public function represents a database operation and returns records as
+dictionaries (individually or in a list), or ``None``/``bool`` when appropriate.
+Connections come from a shared pool, and each connection context commits
+successful work or rolls it back if an error occurs.
+"""
+
 from contextlib import contextmanager
 from typing import Any, Dict, List, Optional
 import uuid
@@ -14,6 +27,8 @@ def init_pool(database_url: str) -> None:
     if not database_url:
         raise ValueError("DATABASE_URL environment variable is not set.")
     if _pool is None:
+        # Reuse a bounded set of database connections instead of opening one
+        # new PostgreSQL connection for every request.
         _pool = ConnectionPool(
             conninfo=database_url,
             min_size=1,
@@ -39,6 +54,7 @@ def get_db_connection(database_url: Optional[str] = None):
             raise RuntimeError("Database pool is not initialized and no DATABASE_URL provided.")
         init_pool(database_url)
     assert _pool is not None
+    # This context is the transaction boundary shared by the operations below.
     with _pool.connection() as conn:
         try:
             yield conn
@@ -104,6 +120,8 @@ def get_visible_boards(
     """Return public boards plus any private boards the user owns or is a member of."""
     like_pattern = f"%{search_query.strip()}%"
     if user_id is not None:
+        # Signed-in users can see public boards and private boards they own or
+        # belong to; the CASE expression also reports their effective role.
         query = """
             SELECT
                 b.id,
@@ -133,6 +151,7 @@ def get_visible_boards(
         """
         params = (user_id, user_id, user_id, like_pattern, like_pattern, like_pattern)
     else:
+        # Anonymous visitors only see public boards and are treated as viewers.
         query = """
             SELECT
                 b.id,
@@ -177,6 +196,8 @@ def get_board_access(
             board = cur.fetchone()
             if not board:
                 return None
+            # Ownership takes precedence over membership; public visibility is
+            # the fallback access level when the user has no explicit role.
             if user_id and board["owner_id"] == user_id:
                 return "owner"
             if user_id:
@@ -233,6 +254,8 @@ def get_board_with_lists_and_cards(database_url: str, board_id: uuid.UUID) -> Op
             cur.execute(cards_query, (board_id,))
             cards_rows = list(cur.fetchall())
 
+    # The database stores lists and cards as related rows. Grouping the cards
+    # here gives the caller one board object with cards nested under each list.
     cards_by_list: Dict[uuid.UUID, List[Dict[str, Any]]] = {}
     for card in cards_rows:
         cards_by_list.setdefault(card["list_id"], []).append(card)
@@ -273,6 +296,8 @@ def update_board(
     theme_color: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """Update a board's name, description, visibility, or theme color."""
+    # Only supplied optional fields are updated; SQL values remain parameters
+    # so their contents are not interpolated into the query.
     fields = ["name = %s", "updated_at = NOW()"]
     params: List[Any] = [name]
     if description is not None:
@@ -335,6 +360,8 @@ def add_board_member_by_email(
             user = cur.fetchone()
             if not user:
                 return None
+            # A user can appear only once per board, so a repeat invite changes
+            # their role instead of creating a duplicate membership row.
             cur.execute(
                 """
                 INSERT INTO board_members (board_id, user_id, role)
@@ -400,6 +427,7 @@ def create_list(database_url: str, board_id: uuid.UUID, title: str) -> Optional[
             if cur.fetchone() is None:
                 return None
 
+            # Positions are zero-based; append after the current last list.
             cur.execute(
                 "SELECT COALESCE(MAX(position), -1) + 1 AS next_pos FROM lists WHERE board_id = %s;",
                 (board_id,),
@@ -448,6 +476,7 @@ def delete_list(database_url: str, list_id: uuid.UUID) -> bool:
             if not deleted:
                 return False
 
+            # Close the gap left by the removed list so positions stay ordered.
             cur.execute(
                 """
                 UPDATE lists
@@ -468,6 +497,7 @@ def reorder_list(database_url: str, list_id: uuid.UUID, new_position: int) -> Op
                 "SELECT id, board_id, position FROM lists WHERE id = %s FOR UPDATE;",
                 (list_id,),
             )
+            # Lock the row so concurrent reorders don't act on stale positions.
             lst = cur.fetchone()
             if not lst:
                 return None
@@ -477,10 +507,12 @@ def reorder_list(database_url: str, list_id: uuid.UUID, new_position: int) -> Op
 
             cur.execute("SELECT COUNT(*) AS cnt FROM lists WHERE board_id = %s;", (board_id,))
             total = cur.fetchone()["cnt"]
+            # Clamp drag/drop positions to the valid range for this board.
             target_pos = max(0, min(new_position, total - 1))
 
             if target_pos != old_pos:
                 if target_pos < old_pos:
+                    # Moving earlier shifts the lists in between one slot later.
                     cur.execute(
                         """
                         UPDATE lists
@@ -490,6 +522,7 @@ def reorder_list(database_url: str, list_id: uuid.UUID, new_position: int) -> Op
                         (board_id, target_pos, old_pos),
                     )
                 else:
+                    # Moving later shifts the lists in between one slot earlier.
                     cur.execute(
                         """
                         UPDATE lists
@@ -534,6 +567,7 @@ def create_card(
             if lst is None:
                 return None
 
+            # Add the new card after the last card in this list.
             cur.execute(
                 "SELECT COALESCE(MAX(position), -1) + 1 AS next_pos FROM cards WHERE list_id = %s;",
                 (list_id,),
@@ -611,6 +645,7 @@ def delete_card(database_url: str, card_id: uuid.UUID) -> bool:
             if not deleted:
                 return False
 
+            # Keep the remaining cards' zero-based positions contiguous.
             cur.execute(
                 """
                 UPDATE cards
@@ -641,6 +676,7 @@ def move_card(
     """
     with get_db_connection(database_url) as conn:
         with conn.cursor() as cur:
+            # Lock the card and destination list while computing new positions.
             cur.execute(
                 """
                 SELECT c.id, c.list_id, c.position, l.board_id
@@ -670,6 +706,7 @@ def move_card(
             old_pos = card["position"]
 
             if src_list_id == dest_list_id:
+                # Reordering within one list shifts only the cards crossed.
                 cur.execute("SELECT COUNT(*) AS cnt FROM cards WHERE list_id = %s;", (src_list_id,))
                 total = cur.fetchone()["cnt"]
                 target_pos = max(0, min(new_position, total - 1))
@@ -699,6 +736,8 @@ def move_card(
                         (target_pos, card_id),
                     )
             else:
+                # Moving between lists closes the source gap, opens a slot in
+                # the destination, then updates the card's list and position.
                 cur.execute(
                     """
                     UPDATE cards
