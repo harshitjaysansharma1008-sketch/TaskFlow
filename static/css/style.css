@@ -804,3 +804,104 @@ body {
     border-radius: var(--radius-sm);
     border: 1px solid var(--border);
 }
+
+/* Floating Board Chatbot */
+.chatbot-widget {
+    position: fixed;
+    bottom: 20px;
+    right: 20px;
+    z-index: 90;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 10px;
+}
+
+.chatbot-toggle {
+    background: var(--primary);
+    color: #fff;
+    border: none;
+    border-radius: 999px;
+    padding: 11px 18px;
+    font-family: inherit;
+    font-weight: 600;
+    font-size: 0.9rem;
+    box-shadow: var(--shadow-lg);
+    cursor: pointer;
+    transition: background 0.15s, transform 0.15s;
+}
+
+.chatbot-toggle:hover {
+    background: var(--primary-hover);
+    transform: translateY(-2px);
+}
+
+.chatbot-panel {
+    width: 330px;
+    max-width: calc(100vw - 32px);
+    height: 400px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow-lg);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.chatbot-header {
+    padding: 10px 14px;
+    background: var(--surface-muted);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-weight: 600;
+    font-size: 0.9rem;
+}
+
+.chatbot-messages {
+    flex: 1;
+    padding: 12px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.chat-msg {
+    padding: 8px 11px;
+    border-radius: 8px;
+    font-size: 0.85rem;
+    max-width: 88%;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.chat-msg-user {
+    align-self: flex-end;
+    background: var(--primary);
+    color: #fff;
+}
+
+.chat-msg-bot {
+    align-self: flex-start;
+    background: var(--surface-muted);
+    color: var(--text);
+}
+
+.chatbot-form {
+    display: flex;
+    gap: 6px;
+    padding: 10px;
+    border-top: 1px solid var(--border);
+}
+
+.chatbot-form input {
+    flex: 1;
+    padding: 7px 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    font-family: inherit;
+    font-size: 0.85rem;
+}

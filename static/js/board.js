@@ -443,31 +443,39 @@ document.addEventListener('DOMContentLoaded', () => {
         aiResults.classList.add('hidden');
         aiSourceBadge.textContent = 'Analyzing...';
 
+        const extraMeta = document.getElementById('metadata-extra-sections');
+
         try {
             const res = await TaskFlow.apiFetch(endpoint, { method: 'POST' });
             const s = res.summary;
             aiSourceBadge.textContent = s.source_label || s.source || 'Summary';
 
-            if (s.overview !== undefined) {
+            if (s.source === 'rule-based') {
+                // Meta Data view
+                document.getElementById('ai-overall-text').textContent = s.overall_summary || '';
+                document.getElementById('ai-sec1-title').textContent = 'Lists Overview';
+                document.getElementById('ai-sec2-title').textContent = 'Labeled Cards';
+                populateList('ai-sec1-list', s.lists_overview);
+                populateList('ai-sec2-list', s.labeled_cards);
+                populateList('meta-due-list', s.due_dates);
+                populateList('meta-insights-list', s.insights);
+                extraMeta.classList.remove('hidden');
+            } else if (s.key_items !== undefined) {
                 // List-level AI summary
-                document.getElementById('ai-progress-pct').textContent = '';
-                document.getElementById('ai-progress-fill').style.width = '100%';
                 document.getElementById('ai-overall-text').textContent = s.overview || '';
-                populateList('ai-completed-list', s.key_items);
-                populateList('ai-inprogress-list', []);
-                populateList('ai-pending-list', []);
-                populateList('ai-bottlenecks-list', []);
-                populateList('ai-priorities-list', s.suggested_next_step ? [s.suggested_next_step] : []);
+                document.getElementById('ai-sec1-title').textContent = 'Key Items';
+                document.getElementById('ai-sec2-title').textContent = 'Suggested Next Step';
+                populateList('ai-sec1-list', s.key_items);
+                populateList('ai-sec2-list', s.suggested_next_step ? [s.suggested_next_step] : []);
+                extraMeta.classList.add('hidden');
             } else {
-                const pct = Math.max(0, Math.min(100, Number(s.progress_percent) || 0));
-                document.getElementById('ai-progress-pct').textContent = `${pct}%`;
-                document.getElementById('ai-progress-fill').style.width = `${pct}%`;
-                document.getElementById('ai-overall-text').textContent = s.overall_progress || '';
-                populateList('ai-completed-list', s.completed_tasks);
-                populateList('ai-inprogress-list', s.in_progress_tasks);
-                populateList('ai-pending-list', s.pending_tasks);
-                populateList('ai-bottlenecks-list', s.bottlenecks);
-                populateList('ai-priorities-list', s.suggested_priorities);
+                // Clean Board AI Summary
+                document.getElementById('ai-overall-text').textContent = s.overview || '';
+                document.getElementById('ai-sec1-title').textContent = 'Key Highlights';
+                document.getElementById('ai-sec2-title').textContent = 'Suggestions';
+                populateList('ai-sec1-list', s.highlights);
+                populateList('ai-sec2-list', s.suggestions);
+                extraMeta.classList.add('hidden');
             }
 
             aiLoading.classList.add('hidden');
@@ -488,5 +496,48 @@ document.addEventListener('DOMContentLoaded', () => {
 
     document.getElementById('ai-modal-close').addEventListener('click', () => {
         aiModal.classList.add('hidden');
+    });
+
+    // Floating Board Chatbot (session-only)
+    const chatPanel = document.getElementById('chatbot-panel');
+    const chatToggle = document.getElementById('chatbot-toggle');
+    const chatClose = document.getElementById('chatbot-close');
+    const chatForm = document.getElementById('chatbot-form');
+    const chatInput = document.getElementById('chatbot-input');
+    const chatMessages = document.getElementById('chatbot-messages');
+
+    const appendChatMsg = (text, sender) => {
+        const div = document.createElement('div');
+        div.className = `chat-msg chat-msg-${sender}`;
+        div.textContent = text;
+        chatMessages.appendChild(div);
+        chatMessages.scrollTop = chatMessages.scrollHeight;
+        return div;
+    };
+
+    chatToggle.addEventListener('click', () => {
+        chatPanel.classList.toggle('hidden');
+        if (!chatPanel.classList.contains('hidden')) chatInput.focus();
+    });
+    chatClose.addEventListener('click', () => chatPanel.classList.add('hidden'));
+
+    chatForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const q = chatInput.value.trim();
+        if (!q) return;
+        chatInput.value = '';
+        appendChatMsg(q, 'user');
+        const thinkingEl = appendChatMsg('Thinking...', 'bot');
+
+        try {
+            const res = await TaskFlow.apiFetch(`/api/boards/${boardId}/chat`, {
+                method: 'POST',
+                body: JSON.stringify({ question: q })
+            });
+            thinkingEl.textContent = res.answer;
+        } catch (err) {
+            thinkingEl.textContent = err.message || 'Could not get a response.';
+        }
+        chatMessages.scrollTop = chatMessages.scrollHeight;
     });
 });

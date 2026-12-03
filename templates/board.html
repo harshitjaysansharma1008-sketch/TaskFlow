@@ -202,39 +202,48 @@
         </div>
         <div id="ai-results" class="ai-results hidden">
             <div class="ai-progress-box">
-                <div class="ai-progress-header">
-                    <span>Overall Progress</span>
-                    <strong id="ai-progress-pct">0%</strong>
-                </div>
-                <div class="progress-bar">
-                    <div id="ai-progress-fill" class="progress-fill" style="width: 0%;"></div>
-                </div>
-                <p id="ai-overall-text" class="ai-overall-text"></p>
+                <p id="ai-overall-text" class="ai-overall-text" style="margin-top:0;"></p>
             </div>
-            <div class="ai-grid">
+            <div id="ai-clean-sections" class="ai-grid">
                 <div class="ai-section">
-                    <h4>Lists Overview</h4>
-                    <ul id="ai-completed-list"></ul>
+                    <h4 id="ai-sec1-title">Highlights</h4>
+                    <ul id="ai-sec1-list"></ul>
                 </div>
                 <div class="ai-section">
-                    <h4>Labeled Cards</h4>
-                    <ul id="ai-inprogress-list"></ul>
+                    <h4 id="ai-sec2-title">Suggestions</h4>
+                    <ul id="ai-sec2-list"></ul>
                 </div>
+            </div>
+            <div id="metadata-extra-sections" class="ai-grid hidden">
                 <div class="ai-section">
                     <h4>Due Dates</h4>
-                    <ul id="ai-pending-list"></ul>
+                    <ul id="meta-due-list"></ul>
                 </div>
                 <div class="ai-section">
-                    <h4>Board Insights</h4>
-                    <ul id="ai-bottlenecks-list"></ul>
+                    <h4>Insights</h4>
+                    <ul id="meta-insights-list"></ul>
                 </div>
-            </div>
-            <div class="ai-section ai-priorities">
-                <h4>Summary</h4>
-                <ul id="ai-priorities-list"></ul>
             </div>
         </div>
     </div>
+</div>
+
+<!-- Floating Board AI Chatbot -->
+<div class="chatbot-widget">
+    <div id="chatbot-panel" class="chatbot-panel hidden">
+        <div class="chatbot-header">
+            <span>Board AI Assistant</span>
+            <button type="button" id="chatbot-close" class="btn-icon">✕</button>
+        </div>
+        <div id="chatbot-messages" class="chatbot-messages">
+            <div class="chat-msg chat-msg-bot">Ask me anything about this board's lists or cards!</div>
+        </div>
+        <form id="chatbot-form" class="chatbot-form">
+            <input type="text" id="chatbot-input" placeholder="Ask about this board..." maxlength="1000" required>
+            <button type="submit" class="btn btn-primary btn-sm">Send</button>
+        </form>
+    </div>
+    <button type="button" id="chatbot-toggle" class="chatbot-toggle" title="Ask AI about this board">💬 Ask AI</button>
 </div>
 {% endblock %}
 

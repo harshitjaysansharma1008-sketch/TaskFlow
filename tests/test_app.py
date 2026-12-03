@@ -114,7 +114,7 @@ def test_ai_summary_rule_based_fallback(client):
     assert resp.status_code == 200
     summary = resp.get_json()["summary"]
     assert summary["source"] == "rule-based"
-    assert len(summary["completed_tasks"]) == 3
+    assert len(summary["lists_overview"]) == 3
 
 
 def test_csrf_protection_enforced():

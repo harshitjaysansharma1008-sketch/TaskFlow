@@ -125,13 +125,12 @@ def _build_rule_based_summary(board: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "source": "rule-based",
         "source_label": "Board Meta Data",
-        "progress_percent": 100 if total_cards > 0 else 0,
-        "overall_progress": overall,
-        "completed_tasks": list_breakdown[:8],
-        "in_progress_tasks": cards_with_labels[:8],
-        "pending_tasks": cards_with_due_dates[:8],
-        "bottlenecks": insights[:5],
-        "suggested_priorities": [f"Total lists: {len(lists)}", f"Total cards: {total_cards}"],
+        "overall_summary": overall,
+        "lists_overview": list_breakdown[:8],
+        "labeled_cards": cards_with_labels[:8],
+        "due_dates": cards_with_due_dates[:8],
+        "insights": insights[:5],
+        "totals": [f"Total lists: {len(lists)}", f"Total cards: {total_cards}"],
     }
 
 
@@ -149,11 +148,11 @@ def _generate_groq_summary(board: Dict[str, Any], api_key: str) -> Optional[Dict
     ]
 
     prompt = (
-        "You are a project management assistant. Analyze this Kanban board and return ONLY valid JSON "
-        "with keys: progress_percent (integer 0-100), overall_progress (string), "
-        "completed_tasks (array of strings), in_progress_tasks (array of strings), "
-        "pending_tasks (array of strings), bottlenecks (array of strings), "
-        "suggested_priorities (array of strings).\n\n"
+        "You are a helpful project assistant. Summarize what this Kanban board is about and what is inside it. "
+        "Return ONLY valid JSON with keys: "
+        "overview (string, 2-3 sentences explaining what the board is about), "
+        "highlights (array of strings, key items or themes across the lists), "
+        "suggestions (array of strings, helpful next steps or observations).\n\n"
         f"Board Name: {board['name']}\n"
         f"Board Description: {board.get('description', '')}\n"
         f"Lists and Cards: {json.dumps(compact_lists)}"
@@ -746,6 +745,80 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
             return jsonify({"error": "Groq API request failed. Please check your API key in Profile Settings."}), 502
 
         return jsonify({"summary": summary})
+
+    @app.post("/api/boards/<board_id>/chat")
+    def api_board_chat(board_id: str):
+        parsed_id = _parse_uuid(board_id)
+        if not parsed_id:
+            return jsonify({"error": "Invalid board ID."}), 400
+        if not db.get_board_access(db_url(), parsed_id, current_user_uuid()):
+            return jsonify({"error": "Board not found."}), 404
+
+        api_key = (g.user or {}).get("groq_api_key", "").strip()
+        if not api_key:
+            return jsonify({"error": "Enter your Groq API key in Profile Settings (top-right) to use the chatbot."}), 400
+
+        data = request.get_json(silent=True) or {}
+        question = _clean_str(data.get("question"), 1000)
+        if not question:
+            return jsonify({"error": "Please enter a question."}), 400
+
+        board = db.get_board_with_lists_and_cards(db_url(), parsed_id)
+        if not board:
+            return jsonify({"error": "Board not found."}), 404
+
+        board_context = {
+            "board_name": board["name"],
+            "board_description": board.get("description", ""),
+            "lists": [
+                {
+                    "title": lst["title"],
+                    "cards": [
+                        {
+                            "title": c["title"],
+                            "description": (c.get("description") or "")[:300],
+                            "label": c.get("label", ""),
+                            "due_date": c.get("due_date", ""),
+                        }
+                        for c in lst.get("cards", [])
+                    ],
+                }
+                for lst in board.get("lists", [])
+            ],
+        }
+
+        system_msg = (
+            "You are a helpful AI assistant embedded inside a Trello-style Kanban board. "
+            "Use the board data provided below as your context to answer the user's question concisely and accurately."
+        )
+        user_msg = f"DATA:\n{json.dumps(board_context)}\n\nQUESTION:\n{question}"
+
+        payload = json.dumps({
+            "model": "openai/gpt-oss-120b",
+            "messages": [
+                {"role": "system", "content": system_msg},
+                {"role": "user", "content": user_msg},
+            ],
+            "temperature": 0.4,
+        }).encode("utf-8")
+
+        req = urllib.request.Request(
+            "https://api.groq.com/openai/v1/chat/completions",
+            data=payload,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {api_key}",
+                "User-Agent": "TaskFlow/1.0",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+            answer = body["choices"][0]["message"]["content"]
+            return jsonify({"answer": answer})
+        except (urllib.error.URLError, KeyError, IndexError, json.JSONDecodeError, TimeoutError):
+            return jsonify({"error": "Groq API request failed. Please check your API key."}), 502
 
     return app
 
